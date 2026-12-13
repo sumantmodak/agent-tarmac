@@ -182,6 +182,10 @@ No signing secrets or personal access token are needed: only the release job rec
 
 ## Development Checks
 
+The terminal generates runtime styles for ANSI colors and cell layout. Keep `style-src 'self' 'unsafe-inline'` and `dangerousDisableAssetCspModification: ["style-src"]` together in the Tauri security configuration: adding style nonces makes browsers ignore `'unsafe-inline'`, blocking xterm's generated styles in standalone builds. Script CSP modification and the remaining directives must stay enabled.
+
+Check colors in a standalone build as well as development: in a plain Terminal tab, run `$e = [char]27; [Console]::WriteLine("$e[31mRED $e[32mGREEN $e[34mBLUE$e[0m")`. The words must appear red, green, and blue respectively.
+
 ```powershell
 npm test
 npm run build
