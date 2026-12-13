@@ -133,12 +133,41 @@ npm run tauri dev
 
 > `npm run dev` alone opens a browser-only UI preview; native ConPTY terminals and local session discovery require the Tauri desktop app.
 
-### Build Release Executable
+### Standalone Beta Downloads
+
+Download `AgentTarmac_<version>_windows-x64.exe` from [GitHub Releases](https://github.com/sumantmodak/agent-tarmac/releases), then run it directly. Beta builds are Windows x64 only: there is no MSI, setup wizard, or automatic updater.
+
+- Requires **Windows 10/11** and the **Microsoft Edge WebView2 Runtime**, which is included with Windows 11 and present on most Windows 10 installations. If missing, install it from [Microsoft](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
+- Node.js, Rust, and Visual Studio are **not** required to run the executable. Install Git and the agent CLIs you want to use separately.
+- Betas are **unsigned**, so Windows may display SmartScreen or unknown-publisher warnings. Only run builds from a source you trust.
+- Standalone means no installation, not fully portable storage: settings remain in the Windows user profile. Replacing the executable does not reset them.
+- Download `SHA256SUMS.txt` alongside the executable and compare its checksum with `Get-FileHash .\AgentTarmac_<version>_windows-x64.exe -Algorithm SHA256`. The checksum detects corruption; it does not replace code signing.
+
+### Build Standalone Executable Locally
 
 ```powershell
-npm run tauri build
+npm ci
+npm run tauri build -- --no-bundle -- --locked
 # Output: src-tauri\target\release\agent-tarmac.exe
 ```
+
+### GitHub Beta Builds and Releases
+
+The **Standalone beta** workflow builds the executable and checksum on GitHub-hosted Windows runners:
+
+- **Push to `main`** or use **Actions > Standalone beta > Run workflow**: run frontend/backend tests, build, and upload the `standalone-windows-x64` Actions artifact (retained for 14 days). Manual runs do not publish releases.
+- **Push a `v*-beta.*` tag**: run the same checks, then publish the executable and checksum as a public GitHub **prerelease**, never marked Latest. Assets are uploaded to a draft before publishing.
+
+To publish the first beta, merge this workflow and the `0.1.0-beta.1` version changes to `main`, then tag that exact commit:
+
+```powershell
+git tag v0.1.0-beta.1 <release-commit-sha>
+git push origin v0.1.0-beta.1
+```
+
+For subsequent betas, bump the version together in `package.json`, `src-tauri\Cargo.toml`, and `src-tauri\tauri.conf.json`, and update both committed lockfiles (`npm install --package-lock-only` and `cargo update --manifest-path src-tauri\Cargo.toml --package agent-tarmac --offline`). Merge, then push a matching tag such as `v0.1.0-beta.2`. The workflow rejects mismatched versions or tags.
+
+No signing secrets or personal access token are needed: only the release job receives write access through GitHub's built-in `GITHUB_TOKEN`. If release creation/upload fails, inspect and remove any incomplete draft before rerunning; published assets are not silently overwritten.
 
 ## Persistence & Privacy
 

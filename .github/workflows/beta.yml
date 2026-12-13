@@ -1,0 +1,129 @@
+name: Standalone beta
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*-beta.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    name: Build Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Validate beta version
+        id: version
+        run: |
+          $package = Get-Content package.json -Raw | ConvertFrom-Json
+          $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+          $tauri = Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json
+          $metadata = cargo metadata --manifest-path src-tauri\Cargo.toml --no-deps --format-version 1 --locked
+          if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed." }
+          $rust = ($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'agent-tarmac'
+          $version = $package.version
+          if ($version -notmatch '^\d+\.\d+\.\d+-beta\.[1-9]\d*$') {
+            throw "Expected a beta version such as 0.1.0-beta.1, got: $version"
+          }
+          foreach ($other in @($lock.version, $lock.packages[''].version, $tauri.version, $rust.version)) {
+            if ($other -ne $version) { throw "Package, lockfile, Cargo and Tauri versions must match." }
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag must match the app version: v$version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Test frontend
+        run: npm test
+      - name: Test backend
+        run: cargo test --manifest-path src-tauri\Cargo.toml --locked
+      - name: Build standalone executable
+        run: npm run tauri build -- --no-bundle --target x86_64-pc-windows-msvc -- --locked
+
+      - name: Stage executable and checksum
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'beta-artifacts'
+          New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          $name = "AgentTarmac_$($env:APP_VERSION)_windows-x64.exe"
+          $destination = Join-Path $directory $name
+          Copy-Item src-tauri\target\x86_64-pc-windows-msvc\release\agent-tarmac.exe $destination
+          $hash = (Get-FileHash $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content (Join-Path $directory 'SHA256SUMS.txt') -Encoding ascii
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: standalone-windows-x64
+          path: ${{ runner.temp }}\beta-artifacts\*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish beta prerelease
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: standalone-windows-x64
+          path: beta-artifacts
+
+      - name: Create draft and publish complete prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          APP_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $assets = @(
+            "beta-artifacts\AgentTarmac_$($env:APP_VERSION)_windows-x64.exe"
+            "beta-artifacts\SHA256SUMS.txt"
+          )
+          foreach ($asset in $assets) {
+            if (-not (Test-Path $asset -PathType Leaf)) { throw "Missing release asset: $asset" }
+          }
+          $notes = @'
+          Standalone Windows x64 beta. Download the .exe and run it; no installer is needed.
+
+          Requires Windows 10/11 and Microsoft Edge WebView2 Runtime:
+          https://developer.microsoft.com/en-us/microsoft-edge/webview2/
+
+          This beta is unsigned; Windows may show SmartScreen or unknown-publisher warnings.
+          Git and agent CLIs are separate prerequisites. App settings remain in the Windows user profile, not beside the executable.
+          Verify the executable against SHA256SUMS.txt. There is no automatic updater; download later betas manually.
+          '@
+          gh release create $env:RELEASE_TAG @assets --verify-tag --title "AgentTarmac $($env:APP_VERSION)" --notes $notes --generate-notes --draft --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { throw "Release creation or asset upload failed; any draft remains unpublished." }
+          gh release edit $env:RELEASE_TAG --draft=false --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { throw "Publishing failed; inspect the draft release before retrying." }
