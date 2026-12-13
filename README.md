@@ -15,6 +15,20 @@
 
 **AgentTarmac** is a fast, 100% local desktop workspace built with **Tauri 2, React 19, xterm.js, and Rust/ConPTY**. Run **PowerShell**, **GitHub Copilot CLI**, **Claude Code**, and **Agency Copilot** side by side across local Git repositories—with live attention states, auto-discovered session resume, rich hover telemetry, and zero cloud dependencies.
 
+## Screenshots
+
+### Dark Theme
+
+Parallel sessions grouped by repository, with GitHub Copilot CLI active in the terminal workspace.
+
+![AgentTarmac in dark theme with repository sidebar, parallel session tabs, and an active Copilot terminal](docs/screenshots/dark-theme.png)
+
+### Light Theme
+
+The same workspace in light theme, with a Claude Code session active.
+
+![AgentTarmac in light theme with repository sidebar, parallel session tabs, and an active Claude Code terminal](docs/screenshots/light-theme.png)
+
 ## Supported CLIs
 
 Click **+** beside any repository tree root or in the horizontal tab strip to launch any session type (with **Terminal** as the default):
