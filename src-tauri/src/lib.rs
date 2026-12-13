@@ -1,4 +1,5 @@
 mod git;
+mod session_markdown;
 mod session_names;
 mod system_stats;
 mod terminal;
@@ -99,6 +100,26 @@ async fn get_session_names(
     let copilot = copilot_home(&app)?;
     let claude = claude_home(&app)?;
     blocking(move || Ok(session_names::read_names(&copilot, &claude, &sessions))).await
+}
+
+#[tauri::command]
+async fn get_session_markdown(
+    app: tauri::AppHandle,
+    id: String,
+    agent: session_names::AgentKind,
+) -> Result<String, String> {
+    let home = copilot_home(&app)?;
+    blocking(move || session_markdown::read_last_response(&home, &id, agent)).await
+}
+
+#[tauri::command]
+async fn is_session_response_ready(
+    app: tauri::AppHandle,
+    id: String,
+    agent: session_names::AgentKind,
+) -> Result<bool, String> {
+    let home = copilot_home(&app)?;
+    blocking(move || session_markdown::is_response_ready(&home, &id, agent)).await
 }
 
 #[tauri::command]
@@ -258,6 +279,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_repository,
             get_session_names,
+            get_session_markdown,
+            is_session_response_ready,
             discover_sessions,
             rename_session,
             set_app_theme,

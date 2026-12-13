@@ -1,0 +1,144 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Check, Copy } from "lucide-react";
+import type { Session } from "./types";
+import { agentShortLabel, sessionAgent } from "./workspace";
+
+interface Props {
+  session: Session;
+  onError: (message: string) => void;
+}
+
+export default function ResponseActions({ session, onError }: Props) {
+  const [ready, setReady] = useState(false);
+  const [status, setStatus] = useState<"idle" | "copying" | "copied">("idle");
+  const generation = useRef(0);
+  const agent = sessionAgent(session);
+  const supported = agent === "copilot" || agent === "agency";
+  const working =
+    session.activity === "working" || session.activity === "waiting";
+  const desktop = isTauri();
+
+  useEffect(() => {
+    generation.current += 1;
+    setReady(false);
+    setStatus("idle");
+    if (!desktop || !supported || working) return;
+    let disposed = false;
+    let pending = false;
+    let lastError = "";
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const available = await invoke<boolean>("is_session_response_ready", {
+          id: session.id,
+          agent,
+        });
+        if (disposed) return;
+        if (!available) {
+          generation.current += 1;
+          setStatus("idle");
+        }
+        setReady(available);
+        lastError = "";
+      } catch (error) {
+        if (disposed) return;
+        generation.current += 1;
+        setReady(false);
+        setStatus("idle");
+        const message = `Could not check response availability: ${String(error)}`;
+        if (message !== lastError) onError(message);
+        lastError = message;
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 1500);
+    window.addEventListener("focus", refresh);
+    return () => {
+      disposed = true;
+      generation.current += 1;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [session.id, agent, supported, working, desktop, onError]);
+
+  useEffect(() => {
+    if (status !== "copied") return;
+    const timer = window.setTimeout(() => setStatus("idle"), 2000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  if (!desktop) return null;
+
+  const canCopy = supported && !working && ready;
+  const responseLabel = !supported
+    ? "Response copying unavailable"
+    : session.activity === "working"
+      ? "Working…"
+      : session.activity === "waiting"
+        ? "Waiting for input"
+        : ready
+          ? "Response ready"
+          : "No completed response";
+
+  const copy = async () => {
+    if (!canCopy || status === "copying") return;
+    const request = generation.current;
+    setStatus("copying");
+    onError("");
+    try {
+      if (!navigator.clipboard)
+        throw new Error("Clipboard access is unavailable.");
+      const markdown = await invoke<string>("get_session_markdown", {
+        id: session.id,
+        agent,
+      });
+      if (request !== generation.current) return;
+      await navigator.clipboard.writeText(markdown);
+      if (request === generation.current) setStatus("copied");
+    } catch (error) {
+      if (request !== generation.current) return;
+      setStatus("idle");
+      onError(`Could not copy Markdown: ${String(error)}`);
+    }
+  };
+
+  return (
+    <div
+      className="terminal-response-actions"
+      role="group"
+      aria-label="Response actions"
+    >
+      <div className="terminal-response-info">
+        <span className={`agent-badge ${agent}`}>{agentShortLabel(agent)}</span>
+        <span className="terminal-response-ready">
+          <span
+            className={`status-dot${canCopy ? " running" : ""}`}
+            aria-hidden="true"
+          />
+          {responseLabel}
+        </span>
+      </div>
+      <button
+        type="button"
+        className={`terminal-response-copy${status === "copied" ? " copied" : ""}`}
+        aria-label="Copy response as Markdown"
+        title={canCopy ? "Copy latest response as Markdown" : responseLabel}
+        disabled={!canCopy || status === "copying"}
+        onClick={() => void copy()}
+      >
+        {status === "copied" ? <Check size={14} /> : <Copy size={14} />}
+        <span aria-live="polite">
+          {status === "copied"
+            ? "Copied"
+            : status === "copying"
+              ? "Copying…"
+              : "Copy response as Markdown"}
+        </span>
+      </button>
+    </div>
+  );
+}
