@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import TerminalPane from "./TerminalPane";
+import ResponseActions from "./ResponseActions";
 import SessionSidebar from "./SessionSidebar";
 import SessionTabs from "./SessionTabs";
 import SessionHoverCard from "./SessionHoverCard";
@@ -1241,6 +1242,13 @@ export default function App() {
               onLeaveSession={handleLeaveSession}
               onContextMenuSession={handleContextMenuSession}
             />
+            {activeSession && (
+              <ResponseActions
+                key={`${activeSession.id}:${sessionAgent(activeSession)}`}
+                session={activeSession}
+                onError={setError}
+              />
+            )}
             <div className="terminal-body">
               {workspace.sessions
                 .filter((session) => startedSessionIds.has(session.id))

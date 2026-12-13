@@ -241,7 +241,12 @@ export default function TerminalPane({
           {error}
         </div>
       )}
-      <div className="terminal-surface">
+      <div
+        className="terminal-surface"
+        onContextMenu={(event) => {
+          event.preventDefault();
+        }}
+      >
         <div className="terminal-viewport" ref={container} />
       </div>
     </div>

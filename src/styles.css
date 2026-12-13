@@ -2385,6 +2385,67 @@ body.resizing-modal * {
   flex-direction: column;
 }
 
+.terminal-response-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.terminal-response-info,
+.terminal-response-ready {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.terminal-response-ready {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.terminal-response-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 220px;
+  height: 28px;
+  padding: 0 10px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--canvas));
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.terminal-response-copy:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--canvas));
+}
+
+.terminal-response-copy:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.terminal-response-copy.copied {
+  color: var(--dot-running);
+  border-color: color-mix(in srgb, var(--dot-running) 35%, transparent);
+  background: color-mix(in srgb, var(--dot-running) 10%, var(--canvas));
+}
+
 .terminal-context {
   display: flex;
   gap: 8px;
