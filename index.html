@@ -1,0 +1,871 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111318" />
+    <title>AgentTarmac</title>
+    <link rel="icon" type="image/svg+xml" href="/tarmac-icon.svg" />
+    <link
+      rel="preload"
+      href="/fonts/CascadiaMono.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/fonts/MonaSansVF.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <style>
+      #tarmac-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: #0d1117;
+        color: #e6edf3;
+        font-family: "Cascadia Mono", Consolas, monospace;
+        user-select: none;
+        cursor: pointer;
+        overflow: hidden;
+        transition: opacity 280ms ease;
+      }
+      #tarmac-splash.is-leaving {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .splash-code-bg {
+        position: absolute;
+        inset: -20px;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 24px;
+        padding: 0 24px;
+        pointer-events: none;
+        opacity: 0.38;
+        color: #c9d1d9;
+        font-size: 12px;
+        line-height: 1.75;
+        overflow: hidden;
+      }
+      .splash-code-bg .kw {
+        color: #ff7b72;
+      }
+      .splash-code-bg .fn {
+        color: #d2a8ff;
+      }
+      .splash-code-bg .str {
+        color: #a5d6ff;
+      }
+      .splash-code-bg .cm {
+        color: #8b949e;
+      }
+      .splash-code-bg .ty {
+        color: #79c0ff;
+      }
+      .splash-code-col {
+        overflow: hidden;
+      }
+      .splash-code-track {
+        margin: 0;
+        white-space: pre;
+        font: inherit;
+        will-change: transform;
+      }
+      .splash-code-col:nth-child(1) .splash-code-track {
+        animation: code-scroll-up 8.5s linear infinite;
+      }
+      .splash-code-col:nth-child(2) .splash-code-track {
+        animation: code-scroll-down 10.5s linear infinite;
+      }
+      .splash-code-col:nth-child(3) .splash-code-track {
+        animation: code-scroll-up 7.5s linear infinite;
+      }
+      .splash-code-col:nth-child(4) .splash-code-track {
+        animation: code-scroll-down 9.5s linear infinite;
+      }
+      .splash-vignette {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: radial-gradient(
+          ellipse 30% 34% at 50% 50%,
+          rgba(13, 17, 23, 0.94) 0%,
+          rgba(13, 17, 23, 0.72) 55%,
+          rgba(13, 17, 23, 0.08) 100%
+        );
+      }
+      .splash-center {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+      }
+      .splash-badge {
+        width: 116px;
+        height: 116px;
+        display: grid;
+        place-items: center;
+        animation: splash-fade 360ms ease-out both;
+      }
+      .splash-badge svg {
+        width: 116px;
+        height: 116px;
+        border-radius: 26px;
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+      }
+      .splash-stripe-1 {
+        animation: runway-light 1.2s 0ms ease-in-out infinite;
+      }
+      .splash-stripe-2 {
+        animation: runway-light 1.2s 220ms ease-in-out infinite;
+      }
+      .splash-stripe-3 {
+        animation: runway-light 1.2s 440ms ease-in-out infinite;
+      }
+      .splash-beacon-near {
+        animation: beacon-pulse 1.2s 100ms ease-in-out infinite;
+      }
+      .splash-beacon-far {
+        animation: beacon-pulse 1.2s 360ms ease-in-out infinite;
+      }
+      .splash-chevron-inner {
+        animation: chevron-lift 1.6s 120ms ease-in-out infinite;
+      }
+      .splash-chevron-outer {
+        animation: chevron-lift 1.6s 0ms ease-in-out infinite;
+      }
+      .splash-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        margin: 6px 0 0;
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.025em;
+        color: #e6edf3;
+        animation: splash-fade 380ms 50ms ease-out both;
+      }
+      .splash-cursor {
+        display: inline-block;
+        width: 2px;
+        height: 20px;
+        background: currentColor;
+        animation: cursor-blink 900ms steps(1) infinite;
+      }
+      .splash-runway {
+        position: relative;
+        width: 180px;
+        height: 2px;
+        margin-top: 4px;
+        border-radius: 999px;
+        background: rgba(230, 237, 243, 0.12);
+        overflow: hidden;
+        animation: splash-fade 380ms 80ms ease-out both;
+      }
+      .splash-runway::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: 999px;
+        background: #e6edf3;
+        transform-origin: left center;
+        animation: runway-fill 3.9s cubic-bezier(0.25, 0.6, 0.35, 1) forwards;
+      }
+      .splash-meta {
+        font-size: 11px;
+        color: #6e7681;
+        animation: splash-fade 380ms 100ms ease-out both;
+      }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme="dark"]) #tarmac-splash {
+          background: #ffffff;
+          color: #1f2328;
+        }
+        :root:not([data-theme="dark"]) .splash-code-bg {
+          color: #24292f;
+          opacity: 0.34;
+        }
+        :root:not([data-theme="dark"]) .splash-code-bg .kw {
+          color: #cf222e;
+        }
+        :root:not([data-theme="dark"]) .splash-code-bg .fn {
+          color: #8250df;
+        }
+        :root:not([data-theme="dark"]) .splash-code-bg .str {
+          color: #0a3069;
+        }
+        :root:not([data-theme="dark"]) .splash-code-bg .cm {
+          color: #6e7781;
+        }
+        :root:not([data-theme="dark"]) .splash-code-bg .ty {
+          color: #0550ae;
+        }
+        :root:not([data-theme="dark"]) .splash-vignette {
+          background: radial-gradient(
+            ellipse 30% 34% at 50% 50%,
+            rgba(255, 255, 255, 0.95) 0%,
+            rgba(255, 255, 255, 0.72) 55%,
+            rgba(255, 255, 255, 0.05) 100%
+          );
+        }
+        :root:not([data-theme="dark"]) .splash-badge svg {
+          box-shadow: 0 6px 22px rgba(31, 35, 40, 0.14);
+        }
+        :root:not([data-theme="dark"]) .splash-title {
+          color: #1f2328;
+        }
+        :root:not([data-theme="dark"]) .splash-runway {
+          background: rgba(31, 35, 40, 0.1);
+        }
+        :root:not([data-theme="dark"]) .splash-runway::after {
+          background: #1f2328;
+        }
+        :root:not([data-theme="dark"]) .splash-meta {
+          color: #656d76;
+        }
+      }
+      :root[data-theme="light"] #tarmac-splash {
+        background: #ffffff;
+        color: #1f2328;
+      }
+      :root[data-theme="light"] .splash-code-bg {
+        color: #24292f;
+        opacity: 0.34;
+      }
+      :root[data-theme="light"] .splash-code-bg .kw {
+        color: #cf222e;
+      }
+      :root[data-theme="light"] .splash-code-bg .fn {
+        color: #8250df;
+      }
+      :root[data-theme="light"] .splash-code-bg .str {
+        color: #0a3069;
+      }
+      :root[data-theme="light"] .splash-code-bg .cm {
+        color: #6e7781;
+      }
+      :root[data-theme="light"] .splash-code-bg .ty {
+        color: #0550ae;
+      }
+      :root[data-theme="light"] .splash-vignette {
+        background: radial-gradient(
+          ellipse 30% 34% at 50% 50%,
+          rgba(255, 255, 255, 0.95) 0%,
+          rgba(255, 255, 255, 0.72) 55%,
+          rgba(255, 255, 255, 0.05) 100%
+        );
+      }
+      :root[data-theme="light"] .splash-badge svg {
+        box-shadow: 0 6px 22px rgba(31, 35, 40, 0.14);
+      }
+      :root[data-theme="light"] .splash-title {
+        color: #1f2328;
+      }
+      :root[data-theme="light"] .splash-runway {
+        background: rgba(31, 35, 40, 0.1);
+      }
+      :root[data-theme="light"] .splash-runway::after {
+        background: #1f2328;
+      }
+      :root[data-theme="light"] .splash-meta {
+        color: #656d76;
+      }
+      @keyframes splash-fade {
+        from {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      @keyframes runway-light {
+        0%,
+        100% {
+          opacity: 0.35;
+        }
+        40% {
+          opacity: 1;
+        }
+      }
+      @keyframes beacon-pulse {
+        0%,
+        100% {
+          opacity: 0.45;
+        }
+        45% {
+          opacity: 1;
+        }
+      }
+      @keyframes chevron-lift {
+        0%,
+        100% {
+          transform: translateY(0);
+        }
+        50% {
+          transform: translateY(-7px);
+        }
+      }
+      @keyframes cursor-blink {
+        0%,
+        49% {
+          opacity: 1;
+        }
+        50%,
+        100% {
+          opacity: 0;
+        }
+      }
+      @keyframes runway-fill {
+        0% {
+          transform: scaleX(0.06);
+        }
+        55% {
+          transform: scaleX(0.72);
+        }
+        100% {
+          transform: scaleX(1);
+        }
+      }
+      @keyframes code-scroll-up {
+        0% {
+          transform: translateY(0%);
+        }
+        100% {
+          transform: translateY(-50%);
+        }
+      }
+      @keyframes code-scroll-down {
+        0% {
+          transform: translateY(-50%);
+        }
+        100% {
+          transform: translateY(0%);
+        }
+      }
+      @media (max-width: 1000px) {
+        .splash-code-bg {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .splash-code-col:nth-child(3),
+        .splash-code-col:nth-child(4) {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .splash-badge,
+        .splash-title,
+        .splash-runway,
+        .splash-meta,
+        .splash-runway::after,
+        .splash-stripe-1,
+        .splash-stripe-2,
+        .splash-stripe-3,
+        .splash-beacon-near,
+        .splash-beacon-far,
+        .splash-chevron-inner,
+        .splash-chevron-outer,
+        .splash-cursor,
+        .splash-code-track {
+          animation: none;
+        }
+        #tarmac-splash {
+          transition: opacity 120ms linear;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="tarmac-splash" role="status" aria-label="Starting AgentTarmac">
+      <div class="splash-code-bg" aria-hidden="true">
+        <div class="splash-code-col">
+          <pre class="splash-code-track">
+<span class="cm">// Rust — ConPTY session spawner</span>
+<span class="kw">pub fn</span> <span class="fn">spawn_agent</span>(agent: <span class="ty">AgentKind</span>, id: <span class="ty">Uuid</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">Session</span>&gt; {
+    <span class="kw">let</span> pair = <span class="fn">native_pty_system</span>().<span class="fn">openpty</span>(<span class="ty">PtySize</span>::<span class="fn">default</span>())?;
+    <span class="kw">let mut</span> cmd = <span class="ty">CommandBuilder</span>::<span class="fn">new</span>(<span class="str">"powershell.exe"</span>);
+    cmd.<span class="fn">args</span>([<span class="str">"-NoLogo"</span>, <span class="str">"-NoExit"</span>, <span class="str">"-Command"</span>]);
+    cmd.<span class="fn">arg</span>(<span class="fn">build_agent_command</span>(agent, id)?);
+    <span class="kw">let</span> child = pair.slave.<span class="fn">spawn_command</span>(cmd)?;
+    <span class="ty">Ok</span>(<span class="ty">Session</span> { master: pair.master, child })
+}
+
+<span class="cm">// Go — parallel worker dispatcher</span>
+<span class="kw">func</span> (p *<span class="ty">Pool</span>) <span class="fn">Dispatch</span>(ctx <span class="ty">context.Context</span>, jobs []<span class="ty">Job</span>) <span class="ty">error</span> {
+    g, ctx := errgroup.<span class="fn">WithContext</span>(ctx)
+    <span class="kw">for</span> _, job := <span class="kw">range</span> jobs {
+        g.<span class="fn">Go</span>(<span class="kw">func</span>() <span class="ty">error</span> { <span class="kw">return</span> p.<span class="fn">run</span>(ctx, job) })
+    }
+    <span class="kw">return</span> g.<span class="fn">Wait</span>()
+}
+
+<span class="cm">// C++20 — lock-free ring buffer</span>
+<span class="kw">template</span> &lt;<span class="kw">typename</span> <span class="ty">T</span>, <span class="ty">size_t</span> N&gt;
+<span class="kw">bool</span> <span class="ty">RingBuffer</span>&lt;<span class="ty">T</span>, N&gt;::<span class="fn">try_push</span>(<span class="kw">const</span> <span class="ty">T</span>&amp; item) <span class="kw">noexcept</span> {
+    <span class="kw">const auto</span> head = head_.<span class="fn">load</span>(std::memory_order_relaxed);
+    <span class="kw">const auto</span> next = (head + 1) % N;
+    <span class="kw">if</span> (next == tail_.<span class="fn">load</span>(std::memory_order_acquire)) <span class="kw">return false</span>;
+    slots_[head] = item;
+    head_.<span class="fn">store</span>(next, std::memory_order_release);
+    <span class="kw">return true</span>;
+}
+
+<span class="cm">// Rust — worktree pointer resolver</span>
+<span class="kw">pub fn</span> <span class="fn">detect_worktree</span>(start: &amp;<span class="ty">Path</span>) -&gt; <span class="ty">Option</span>&lt;<span class="ty">String</span>&gt; {
+    <span class="kw">for</span> dir <span class="kw">in</span> start.<span class="fn">ancestors</span>() {
+        <span class="kw">let</span> git = dir.<span class="fn">join</span>(<span class="str">".git"</span>);
+        <span class="kw">if</span> git.<span class="fn">is_file</span>() { <span class="kw">return</span> <span class="fn">parse_gitdir</span>(&amp;git); }
+        <span class="kw">if</span> git.<span class="fn">is_dir</span>() { <span class="kw">return</span> <span class="ty">Some</span>(<span class="str">"main"</span>.<span class="fn">into</span>()); }
+    }
+    <span class="ty">None</span>
+}
+
+<span class="cm">// Rust — ConPTY session spawner</span>
+<span class="kw">pub fn</span> <span class="fn">spawn_agent</span>(agent: <span class="ty">AgentKind</span>, id: <span class="ty">Uuid</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">Session</span>&gt; {
+    <span class="kw">let</span> pair = <span class="fn">native_pty_system</span>().<span class="fn">openpty</span>(<span class="ty">PtySize</span>::<span class="fn">default</span>())?;
+    <span class="kw">let mut</span> cmd = <span class="ty">CommandBuilder</span>::<span class="fn">new</span>(<span class="str">"powershell.exe"</span>);
+    cmd.<span class="fn">args</span>([<span class="str">"-NoLogo"</span>, <span class="str">"-NoExit"</span>, <span class="str">"-Command"</span>]);
+    cmd.<span class="fn">arg</span>(<span class="fn">build_agent_command</span>(agent, id)?);
+    <span class="kw">let</span> child = pair.slave.<span class="fn">spawn_command</span>(cmd)?;
+    <span class="ty">Ok</span>(<span class="ty">Session</span> { master: pair.master, child })
+}
+
+<span class="cm">// Go — parallel worker dispatcher</span>
+<span class="kw">func</span> (p *<span class="ty">Pool</span>) <span class="fn">Dispatch</span>(ctx <span class="ty">context.Context</span>, jobs []<span class="ty">Job</span>) <span class="ty">error</span> {
+    g, ctx := errgroup.<span class="fn">WithContext</span>(ctx)
+    <span class="kw">for</span> _, job := <span class="kw">range</span> jobs {
+        g.<span class="fn">Go</span>(<span class="kw">func</span>() <span class="ty">error</span> { <span class="kw">return</span> p.<span class="fn">run</span>(ctx, job) })
+    }
+    <span class="kw">return</span> g.<span class="fn">Wait</span>()
+}
+
+<span class="cm">// C++20 — lock-free ring buffer</span>
+<span class="kw">template</span> &lt;<span class="kw">typename</span> <span class="ty">T</span>, <span class="ty">size_t</span> N&gt;
+<span class="kw">bool</span> <span class="ty">RingBuffer</span>&lt;<span class="ty">T</span>, N&gt;::<span class="fn">try_push</span>(<span class="kw">const</span> <span class="ty">T</span>&amp; item) <span class="kw">noexcept</span> {
+    <span class="kw">const auto</span> head = head_.<span class="fn">load</span>(std::memory_order_relaxed);
+    <span class="kw">const auto</span> next = (head + 1) % N;
+    <span class="kw">if</span> (next == tail_.<span class="fn">load</span>(std::memory_order_acquire)) <span class="kw">return false</span>;
+    slots_[head] = item;
+    head_.<span class="fn">store</span>(next, std::memory_order_release);
+    <span class="kw">return true</span>;
+}
+
+<span class="cm">// Rust — worktree pointer resolver</span>
+<span class="kw">pub fn</span> <span class="fn">detect_worktree</span>(start: &amp;<span class="ty">Path</span>) -&gt; <span class="ty">Option</span>&lt;<span class="ty">String</span>&gt; {
+    <span class="kw">for</span> dir <span class="kw">in</span> start.<span class="fn">ancestors</span>() {
+        <span class="kw">let</span> git = dir.<span class="fn">join</span>(<span class="str">".git"</span>);
+        <span class="kw">if</span> git.<span class="fn">is_file</span>() { <span class="kw">return</span> <span class="fn">parse_gitdir</span>(&amp;git); }
+        <span class="kw">if</span> git.<span class="fn">is_dir</span>() { <span class="kw">return</span> <span class="ty">Some</span>(<span class="str">"main"</span>.<span class="fn">into</span>()); }
+    }
+    <span class="ty">None</span>
+}</pre>
+        </div>
+        <div class="splash-code-col">
+          <pre class="splash-code-track">
+<span class="cm">// TypeScript — workspace state sync</span>
+<span class="kw">export function</span> <span class="fn">syncSessions</span>(ws: <span class="ty">Workspace</span>, updates: <span class="ty">SessionMeta</span>[]) {
+  <span class="kw">const</span> index = <span class="kw">new</span> <span class="ty">Map</span>(updates.<span class="fn">map</span>((u) =&gt; [u.id, u]));
+  <span class="kw">return</span> ws.sessions.<span class="fn">map</span>((session) =&gt; {
+    <span class="kw">const</span> next = index.<span class="fn">get</span>(session.id);
+    <span class="kw">return</span> next ? { ...session, ...next } : session;
+  });
+}
+
+<span class="cm">-- SQL — session telemetry rollup</span>
+<span class="kw">SELECT</span> agent, model,
+       <span class="fn">COUNT</span>(*) <span class="kw">AS</span> turns,
+       <span class="fn">SUM</span>(input_tokens + output_tokens) <span class="kw">AS</span> total_tokens,
+       <span class="fn">ROUND</span>(<span class="fn">SUM</span>(nano_aiu) / 1e9, 2) <span class="kw">AS</span> ai_credits
+<span class="kw">FROM</span> session_usage
+<span class="kw">WHERE</span> created_at &gt;= <span class="ty">CURRENT_TIMESTAMP</span> - <span class="kw">INTERVAL</span> <span class="str">'24 hours'</span>
+<span class="kw">GROUP BY</span> agent, model
+<span class="kw">ORDER BY</span> total_tokens <span class="kw">DESC</span>;
+
+<span class="cm">// React TSX — attention state hook</span>
+<span class="kw">export function</span> <span class="fn">useAttentionCount</span>(states: <span class="ty">Record</span>&lt;<span class="ty">string</span>, <span class="ty">State</span>&gt;) {
+  <span class="kw">return</span> <span class="fn">useMemo</span>(() =&gt; {
+    <span class="kw">const</span> vals = <span class="ty">Object</span>.<span class="fn">values</span>(states);
+    <span class="kw">return</span> {
+      waiting: vals.<span class="fn">filter</span>((s) =&gt; s === <span class="str">"waiting"</span>).length,
+      working: vals.<span class="fn">filter</span>((s) =&gt; s === <span class="str">"working"</span>).length,
+      done: vals.<span class="fn">filter</span>((s) =&gt; s === <span class="str">"done"</span>).length,
+    };
+  }, [states]);
+}
+
+<span class="cm"># GraphQL — PR review threads</span>
+<span class="kw">query</span> <span class="fn">OpenThreads</span>($owner: <span class="ty">String</span>!, $repo: <span class="ty">String</span>!, $pr: <span class="ty">Int</span>!) {
+  <span class="fn">repository</span>(owner: $owner, name: $repo) {
+    <span class="fn">pullRequest</span>(number: $pr) {
+      reviewThreads(first: 50) { nodes { id isResolved path } }
+    }
+  }
+}
+
+<span class="cm">// TypeScript — workspace state sync</span>
+<span class="kw">export function</span> <span class="fn">syncSessions</span>(ws: <span class="ty">Workspace</span>, updates: <span class="ty">SessionMeta</span>[]) {
+  <span class="kw">const</span> index = <span class="kw">new</span> <span class="ty">Map</span>(updates.<span class="fn">map</span>((u) =&gt; [u.id, u]));
+  <span class="kw">return</span> ws.sessions.<span class="fn">map</span>((session) =&gt; {
+    <span class="kw">const</span> next = index.<span class="fn">get</span>(session.id);
+    <span class="kw">return</span> next ? { ...session, ...next } : session;
+  });
+}
+
+<span class="cm">-- SQL — session telemetry rollup</span>
+<span class="kw">SELECT</span> agent, model,
+       <span class="fn">COUNT</span>(*) <span class="kw">AS</span> turns,
+       <span class="fn">SUM</span>(input_tokens + output_tokens) <span class="kw">AS</span> total_tokens,
+       <span class="fn">ROUND</span>(<span class="fn">SUM</span>(nano_aiu) / 1e9, 2) <span class="kw">AS</span> ai_credits
+<span class="kw">FROM</span> session_usage
+<span class="kw">WHERE</span> created_at &gt;= <span class="ty">CURRENT_TIMESTAMP</span> - <span class="kw">INTERVAL</span> <span class="str">'24 hours'</span>
+<span class="kw">GROUP BY</span> agent, model
+<span class="kw">ORDER BY</span> total_tokens <span class="kw">DESC</span>;
+
+<span class="cm">// React TSX — attention state hook</span>
+<span class="kw">export function</span> <span class="fn">useAttentionCount</span>(states: <span class="ty">Record</span>&lt;<span class="ty">string</span>, <span class="ty">State</span>&gt;) {
+  <span class="kw">return</span> <span class="fn">useMemo</span>(() =&gt; {
+    <span class="kw">const</span> vals = <span class="ty">Object</span>.<span class="fn">values</span>(states);
+    <span class="kw">return</span> {
+      waiting: vals.<span class="fn">filter</span>((s) =&gt; s === <span class="str">"waiting"</span>).length,
+      working: vals.<span class="fn">filter</span>((s) =&gt; s === <span class="str">"working"</span>).length,
+      done: vals.<span class="fn">filter</span>((s) =&gt; s === <span class="str">"done"</span>).length,
+    };
+  }, [states]);
+}
+
+<span class="cm"># GraphQL — PR review threads</span>
+<span class="kw">query</span> <span class="fn">OpenThreads</span>($owner: <span class="ty">String</span>!, $repo: <span class="ty">String</span>!, $pr: <span class="ty">Int</span>!) {
+  <span class="fn">repository</span>(owner: $owner, name: $repo) {
+    <span class="fn">pullRequest</span>(number: $pr) {
+      reviewThreads(first: 50) { nodes { id isResolved path } }
+    }
+  }
+}</pre>
+        </div>
+        <div class="splash-code-col">
+          <pre class="splash-code-track">
+<span class="cm"># Python — graph community clustering</span>
+<span class="kw">def</span> <span class="fn">detect_communities</span>(graph: <span class="ty">nx.Graph</span>) -&gt; <span class="ty">dict</span>[<span class="ty">int</span>, <span class="ty">list</span>[<span class="ty">str</span>]]:
+    partitions = <span class="fn">louvain_communities</span>(graph, seed=42)
+    <span class="kw">return</span> {idx: <span class="fn">sorted</span>(nodes) <span class="kw">for</span> idx, nodes <span class="kw">in</span> <span class="fn">enumerate</span>(partitions)}
+
+<span class="kw">async def</span> <span class="fn">stream_events</span>(path: <span class="ty">Path</span>):
+    <span class="kw">async with</span> aiofiles.<span class="fn">open</span>(path, mode=<span class="str">"r"</span>) <span class="kw">as</span> fh:
+        <span class="kw">async for</span> line <span class="kw">in</span> fh:
+            <span class="kw">yield</span> json.<span class="fn">loads</span>(line)
+
+<span class="cm">// C# — incremental ingestion handler</span>
+<span class="kw">public async</span> <span class="ty">Task</span>&lt;<span class="ty">Ack</span>&gt; <span class="fn">IngestAsync</span>(<span class="ty">Batch</span> batch, <span class="ty">CancellationToken</span> ct)
+{
+    <span class="kw">var</span> valid = batch.Records.<span class="fn">Where</span>(r =&gt; r.TenantId != <span class="ty">Guid</span>.Empty);
+    <span class="kw">await</span> _router.<span class="fn">PublishAsync</span>(valid, ct);
+    <span class="kw">return</span> <span class="ty">Ack</span>.<span class="fn">Accepted</span>(batch.Id);
+}
+
+<span class="cm">// Kotlin — coroutine retry with jitter</span>
+<span class="kw">suspend fun</span> &lt;<span class="ty">T</span>&gt; <span class="fn">withBackoff</span>(times: <span class="ty">Int</span> = 3, block: <span class="kw">suspend</span> () -&gt; <span class="ty">T</span>): <span class="ty">T</span> {
+    <span class="kw">var</span> delayMs = 200L
+    <span class="kw">repeat</span>(times - 1) {
+        <span class="kw">runCatching</span> { <span class="kw">return</span> <span class="fn">block</span>() }
+        <span class="fn">delay</span>(delayMs); delayMs *= 2
+    }
+    <span class="kw">return</span> <span class="fn">block</span>()
+}
+
+<span class="cm">// Java — virtual thread executor</span>
+<span class="kw">try</span> (<span class="kw">var</span> exec = <span class="ty">Executors</span>.<span class="fn">newVirtualThreadPerTaskExecutor</span>()) {
+    <span class="kw">var</span> futures = tasks.<span class="fn">stream</span>().<span class="fn">map</span>(exec::<span class="fn">submit</span>).<span class="fn">toList</span>();
+    <span class="kw">for</span> (<span class="kw">var</span> f : futures) results.<span class="fn">add</span>(f.<span class="fn">get</span>());
+}
+
+<span class="cm"># Python — graph community clustering</span>
+<span class="kw">def</span> <span class="fn">detect_communities</span>(graph: <span class="ty">nx.Graph</span>) -&gt; <span class="ty">dict</span>[<span class="ty">int</span>, <span class="ty">list</span>[<span class="ty">str</span>]]:
+    partitions = <span class="fn">louvain_communities</span>(graph, seed=42)
+    <span class="kw">return</span> {idx: <span class="fn">sorted</span>(nodes) <span class="kw">for</span> idx, nodes <span class="kw">in</span> <span class="fn">enumerate</span>(partitions)}
+
+<span class="kw">async def</span> <span class="fn">stream_events</span>(path: <span class="ty">Path</span>):
+    <span class="kw">async with</span> aiofiles.<span class="fn">open</span>(path, mode=<span class="str">"r"</span>) <span class="kw">as</span> fh:
+        <span class="kw">async for</span> line <span class="kw">in</span> fh:
+            <span class="kw">yield</span> json.<span class="fn">loads</span>(line)
+
+<span class="cm">// C# — incremental ingestion handler</span>
+<span class="kw">public async</span> <span class="ty">Task</span>&lt;<span class="ty">Ack</span>&gt; <span class="fn">IngestAsync</span>(<span class="ty">Batch</span> batch, <span class="ty">CancellationToken</span> ct)
+{
+    <span class="kw">var</span> valid = batch.Records.<span class="fn">Where</span>(r =&gt; r.TenantId != <span class="ty">Guid</span>.Empty);
+    <span class="kw">await</span> _router.<span class="fn">PublishAsync</span>(valid, ct);
+    <span class="kw">return</span> <span class="ty">Ack</span>.<span class="fn">Accepted</span>(batch.Id);
+}
+
+<span class="cm">// Kotlin — coroutine retry with jitter</span>
+<span class="kw">suspend fun</span> &lt;<span class="ty">T</span>&gt; <span class="fn">withBackoff</span>(times: <span class="ty">Int</span> = 3, block: <span class="kw">suspend</span> () -&gt; <span class="ty">T</span>): <span class="ty">T</span> {
+    <span class="kw">var</span> delayMs = 200L
+    <span class="kw">repeat</span>(times - 1) {
+        <span class="kw">runCatching</span> { <span class="kw">return</span> <span class="fn">block</span>() }
+        <span class="fn">delay</span>(delayMs); delayMs *= 2
+    }
+    <span class="kw">return</span> <span class="fn">block</span>()
+}
+
+<span class="cm">// Java — virtual thread executor</span>
+<span class="kw">try</span> (<span class="kw">var</span> exec = <span class="ty">Executors</span>.<span class="fn">newVirtualThreadPerTaskExecutor</span>()) {
+    <span class="kw">var</span> futures = tasks.<span class="fn">stream</span>().<span class="fn">map</span>(exec::<span class="fn">submit</span>).<span class="fn">toList</span>();
+    <span class="kw">for</span> (<span class="kw">var</span> f : futures) results.<span class="fn">add</span>(f.<span class="fn">get</span>());
+}</pre>
+        </div>
+        <div class="splash-code-col">
+          <pre class="splash-code-track">
+<span class="cm"># PowerShell &amp; Git — isolated worktrees</span>
+<span class="fn">git</span> worktree add -b <span class="str">feat/auth</span> ../wt-auth origin/main
+<span class="fn">copilot</span> --resume <span class="str">54ce7861-0f34-49e7-a519-465f88c88fb6</span>
+<span class="fn">claude</span> --session-id <span class="str">24dc9a0e-f562-4995-8000-9ab2212cc081</span>
+<span class="fn">agency</span> cp --session-id <span class="str">688aaf8b-c831-4d61-9adc-51fbc6dc6b46</span>
+
+<span class="cm">// KQL — pipeline latency check</span>
+<span class="ty">EnrichedIntegrationLogEvent</span>
+| <span class="kw">where</span> PreciseTimeStamp &gt; <span class="fn">ago</span>(1h)
+| <span class="kw">summarize</span> p95 = <span class="fn">percentile</span>(DurationMs, 95) <span class="kw">by</span> PipelineName
+| <span class="kw">order by</span> p95 <span class="kw">desc</span>
+
+<span class="cm"># Dockerfile — multi-stage release</span>
+<span class="kw">FROM</span> <span class="ty">rust:1.84-slim</span> <span class="kw">AS</span> builder
+<span class="kw">WORKDIR</span> <span class="str">/app</span>
+<span class="kw">COPY</span> Cargo.toml Cargo.lock ./
+<span class="kw">RUN</span> <span class="fn">cargo</span> build --release --locked
+
+<span class="cm"># Kubernetes — rollout deployment</span>
+<span class="kw">apiVersion</span>: <span class="str">apps/v1</span>
+<span class="kw">kind</span>: <span class="ty">Deployment</span>
+<span class="kw">metadata</span>: { <span class="kw">name</span>: <span class="str">agent-worker</span> }
+<span class="kw">spec</span>:
+  <span class="kw">replicas</span>: 4
+  <span class="kw">strategy</span>: { <span class="kw">type</span>: <span class="str">RollingUpdate</span> }
+
+<span class="cm"># Shell — build &amp; verify</span>
+<span class="fn">cargo</span> test --manifest-path <span class="str">src-tauri/Cargo.toml</span>
+<span class="fn">npm</span> run build &amp;&amp; <span class="fn">npm</span> test
+
+<span class="cm"># PowerShell &amp; Git — isolated worktrees</span>
+<span class="fn">git</span> worktree add -b <span class="str">feat/auth</span> ../wt-auth origin/main
+<span class="fn">copilot</span> --resume <span class="str">54ce7861-0f34-49e7-a519-465f88c88fb6</span>
+<span class="fn">claude</span> --session-id <span class="str">24dc9a0e-f562-4995-8000-9ab2212cc081</span>
+<span class="fn">agency</span> cp --session-id <span class="str">688aaf8b-c831-4d61-9adc-51fbc6dc6b46</span>
+
+<span class="cm">// KQL — pipeline latency check</span>
+<span class="ty">EnrichedIntegrationLogEvent</span>
+| <span class="kw">where</span> PreciseTimeStamp &gt; <span class="fn">ago</span>(1h)
+| <span class="kw">summarize</span> p95 = <span class="fn">percentile</span>(DurationMs, 95) <span class="kw">by</span> PipelineName
+| <span class="kw">order by</span> p95 <span class="kw">desc</span>
+
+<span class="cm"># Dockerfile — multi-stage release</span>
+<span class="kw">FROM</span> <span class="ty">rust:1.84-slim</span> <span class="kw">AS</span> builder
+<span class="kw">WORKDIR</span> <span class="str">/app</span>
+<span class="kw">COPY</span> Cargo.toml Cargo.lock ./
+<span class="kw">RUN</span> <span class="fn">cargo</span> build --release --locked
+
+<span class="cm"># Kubernetes — rollout deployment</span>
+<span class="kw">apiVersion</span>: <span class="str">apps/v1</span>
+<span class="kw">kind</span>: <span class="ty">Deployment</span>
+<span class="kw">metadata</span>: { <span class="kw">name</span>: <span class="str">agent-worker</span> }
+<span class="kw">spec</span>:
+  <span class="kw">replicas</span>: 4
+  <span class="kw">strategy</span>: { <span class="kw">type</span>: <span class="str">RollingUpdate</span> }
+
+<span class="cm"># Shell — build &amp; verify</span>
+<span class="fn">cargo</span> test --manifest-path <span class="str">src-tauri/Cargo.toml</span>
+<span class="fn">npm</span> run build &amp;&amp; <span class="fn">npm</span> test</pre>
+        </div>
+      </div>
+      <div class="splash-vignette" aria-hidden="true"></div>
+      <div class="splash-center">
+        <div class="splash-badge">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="116"
+            height="116"
+            viewBox="0 0 512 512"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="sp-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#0b1120" />
+                <stop offset="55%" stop-color="#111b33" />
+                <stop offset="100%" stop-color="#090e1a" />
+              </linearGradient>
+              <linearGradient
+                id="sp-border"
+                x1="0%"
+                y1="0%"
+                x2="100%"
+                y2="100%"
+              >
+                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.65" />
+                <stop offset="50%" stop-color="#818cf8" stop-opacity="0.35" />
+                <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.55" />
+              </linearGradient>
+              <linearGradient
+                id="sp-runway"
+                x1="50%"
+                y1="100%"
+                x2="50%"
+                y2="0%"
+              >
+                <stop offset="0%" stop-color="#1e293b" />
+                <stop offset="100%" stop-color="#0f172a" />
+              </linearGradient>
+              <linearGradient id="sp-rails" x1="50%" y1="100%" x2="50%" y2="0%">
+                <stop offset="0%" stop-color="#38bdf8" />
+                <stop offset="100%" stop-color="#818cf8" />
+              </linearGradient>
+              <linearGradient id="sp-amber" x1="50%" y1="100%" x2="50%" y2="0%">
+                <stop offset="0%" stop-color="#fbbf24" />
+                <stop offset="100%" stop-color="#f97316" />
+              </linearGradient>
+              <linearGradient
+                id="sp-chevron"
+                x1="50%"
+                y1="0%"
+                x2="50%"
+                y2="100%"
+              >
+                <stop offset="0%" stop-color="#ffffff" />
+                <stop offset="100%" stop-color="#7dd3fc" />
+              </linearGradient>
+            </defs>
+            <rect
+              x="20"
+              y="20"
+              width="472"
+              height="472"
+              rx="112"
+              fill="url(#sp-bg)"
+            />
+            <rect
+              x="26"
+              y="26"
+              width="460"
+              height="460"
+              rx="106"
+              fill="none"
+              stroke="url(#sp-border)"
+              stroke-width="10"
+            />
+            <line
+              x1="76"
+              y1="264"
+              x2="436"
+              y2="264"
+              stroke="#38bdf8"
+              stroke-opacity="0.22"
+              stroke-width="4"
+              stroke-linecap="round"
+            />
+            <polygon
+              points="104,444 202,258 310,258 408,444"
+              fill="url(#sp-runway)"
+            />
+            <line
+              x1="104"
+              y1="444"
+              x2="202"
+              y2="258"
+              stroke="url(#sp-rails)"
+              stroke-width="14"
+              stroke-linecap="round"
+            />
+            <line
+              x1="408"
+              y1="444"
+              x2="310"
+              y2="258"
+              stroke="url(#sp-rails)"
+              stroke-width="14"
+              stroke-linecap="round"
+            />
+            <circle
+              class="splash-beacon-near"
+              cx="132"
+              cy="390"
+              r="8"
+              fill="#38bdf8"
+            />
+            <circle
+              class="splash-beacon-near"
+              cx="380"
+              cy="390"
+              r="8"
+              fill="#38bdf8"
+            />
+            <circle
+              class="splash-beacon-far"
+              cx="164"
+              cy="330"
+              r="6.5"
+              fill="#818cf8"
+            />
+            <circle
+              class="splash-beacon-far"
+              cx="348"
+              cy="330"
+              r="6.5"
+              fill="#818cf8"
+            />
+            <polygon
+              class="splash-stripe-1"
+              points="244,436 268,436 264,386 248,386"
+              fill="url(#sp-amber)"
+            />
+            <polygon
+              class="splash-stripe-2"
+              points="249,362 263,362 261,322 251,322"
+              fill="url(#sp-amber)"
+            />
+            <polygon
+              class="splash-stripe-3"
+              points="252,302 260,302 259,276 253,276"
+              fill="url(#sp-amber)"
+            />
+            <path
+              class="splash-chevron-outer"
+              d="M150 226 L256 108 L362 226"
+              fill="none"
+              stroke="url(#sp-chevron)"
+              stroke-width="34"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              class="splash-chevron-inner"
+              d="M196 246 L256 180 L316 246"
+              fill="none"
+              stroke="#38bdf8"
+              stroke-width="18"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </div>
+        <div class="splash-title">
+          <span>AgentTarmac</span
+          ><span class="splash-cursor" aria-hidden="true"></span>
+        </div>
+        <div class="splash-runway" aria-hidden="true"></div>
+        <div class="splash-meta" id="tarmac-splash-status">
+          v0.1.0 · Starting…
+        </div>
+      </div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
