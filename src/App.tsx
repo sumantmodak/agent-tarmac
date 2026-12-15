@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import TerminalPane from "./TerminalPane";
 import ResponseActions from "./ResponseActions";
+import ReviewChanges, { useReviewCounts } from "./ReviewChanges";
+import { reviewKey } from "./review";
 import SessionSidebar from "./SessionSidebar";
 import SessionTabs from "./SessionTabs";
 import SessionHoverCard from "./SessionHoverCard";
@@ -197,6 +199,38 @@ export default function App() {
   const activeSession =
     sessions.find((s) => s.id === activeSessions[repository?.path ?? ""]) ??
     sessions[0];
+  const [reviewPanels, setReviewPanels] = useState<Record<string, boolean>>({});
+  const [repositoryReviews, setRepositoryReviews] = useState<
+    Record<string, boolean>
+  >({});
+  const [terminalFocus, setTerminalFocus] = useState({ id: "", token: 0 });
+  const reviewCounts = useReviewCounts(
+    workspace.repositories,
+    workspace.sessions,
+    desktop,
+  );
+  const repositoryReview =
+    !!repository && (repositoryReviews[repository.path] || !activeSession);
+  const activeReviewKey =
+    repositoryReview && repository ? reviewKey(repository) : activeSession?.id;
+  const activeReviewCount =
+    repositoryReview && repository
+      ? reviewCounts.repositories[repository.path]
+      : activeSession
+        ? reviewCounts.sessions[activeSession.id]
+        : undefined;
+  const toggleReview = useCallback(() => {
+    if (!activeReviewKey) return;
+    if (repository && repositoryReview && reviewPanels[activeReviewKey])
+      setRepositoryReviews((previous) => ({
+        ...previous,
+        [repository.path]: false,
+      }));
+    setReviewPanels((previous) => ({
+      ...previous,
+      [activeReviewKey]: !previous[activeReviewKey],
+    }));
+  }, [activeReviewKey, repository, repositoryReview, reviewPanels]);
   const sessionQueryKey = workspace.sessions
     .map((session) => `${session.id}:${sessionAgent(session)}`)
     .join(",");
@@ -643,6 +677,10 @@ export default function App() {
 
   const selectAndResumeSession = useCallback(
     (session: Session) => {
+      setRepositoryReviews((previous) => ({
+        ...previous,
+        [session.repository]: false,
+      }));
       setWorkspace((previous) => ({
         ...previous,
         selectedRepository: session.repository,
@@ -656,6 +694,27 @@ export default function App() {
     },
     [startSession],
   );
+
+  const reviewSession = (session: Session) => {
+    selectAndResumeSession(session);
+    setReviewPanels((previous) => ({ ...previous, [session.id]: true }));
+    if (sidebarAutoHide) setSidebarRevealed(false);
+  };
+
+  const reviewRepository = (repo: Repository) => {
+    setWorkspace((previous) => ({
+      ...previous,
+      selectedRepository: repo.path,
+      selectedSessionId:
+        activeSessions[repo.path] ??
+        workspace.sessions.find((session) => session.repository === repo.path)
+          ?.id ??
+        null,
+    }));
+    setRepositoryReviews((previous) => ({ ...previous, [repo.path]: true }));
+    setReviewPanels((previous) => ({ ...previous, [reviewKey(repo)]: true }));
+    if (sidebarAutoHide) setSidebarRevealed(false);
+  };
 
   const jumpToAttention = useCallback(
     (target: "waiting" | "done") => {
@@ -700,6 +759,10 @@ export default function App() {
         updatedAt: now,
         ...prefill,
       };
+      setRepositoryReviews((previous) => ({
+        ...previous,
+        [repo.path]: false,
+      }));
       setWorkspace((previous) => ({
         ...previous,
         selectedRepository: repo.path,
@@ -1053,6 +1116,20 @@ export default function App() {
     const shortcut = (event: KeyboardEvent) => {
       if (
         event.ctrlKey &&
+        event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.isComposing &&
+        event.key.toLowerCase() === "d" &&
+        activeReviewKey
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) toggleReview();
+        return;
+      }
+      if (
+        event.ctrlKey &&
         !event.altKey &&
         !event.metaKey &&
         event.key === "Tab"
@@ -1068,6 +1145,10 @@ export default function App() {
           setHoveredSession(null);
           setContextMenu(null);
           setLaunchMenu(null);
+          setRepositoryReviews((previous) => ({
+            ...previous,
+            [next.repository]: false,
+          }));
           setWorkspace((previous) => ({
             ...previous,
             selectedRepository: next.repository,
@@ -1096,7 +1177,14 @@ export default function App() {
     };
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  }, [repository, addSession, sessions, activeSession?.id]);
+  }, [
+    repository,
+    addSession,
+    sessions,
+    activeSession?.id,
+    activeReviewKey,
+    toggleReview,
+  ]);
 
   const activeSessionStarted = activeSession
     ? startedSessionIds.has(activeSession.id)
@@ -1192,6 +1280,9 @@ export default function App() {
             selectAndResumeSession(session);
             if (sidebarAutoHide) setSidebarRevealed(false);
           }}
+          reviewCounts={reviewCounts}
+          onReviewSession={reviewSession}
+          onReviewRepository={reviewRepository}
           onReorderSession={(sourceId, targetId, position) => {
             setWorkspace((previous) => {
               const sessions = reorderSessionInRepository(
@@ -1238,92 +1329,176 @@ export default function App() {
               onOpenNewSessionMenu={openNewSessionMenu}
               onResumeSession={() => setResumeOpen(true)}
               onCloseSession={(session) => void closeSession(session)}
+              reviewCounts={reviewCounts}
+              onReviewSession={reviewSession}
               onHoverSession={handleHoverSession}
               onLeaveSession={handleLeaveSession}
               onContextMenuSession={handleContextMenuSession}
             />
-            {activeSession && (
-              <ResponseActions
-                key={`${activeSession.id}:${sessionAgent(activeSession)}`}
-                session={activeSession}
-                onError={setError}
-              />
-            )}
-            <div className="terminal-body">
+            <div className="session-action-strip">
+              {activeSession && (
+                <ResponseActions
+                  key={`${activeSession.id}:${sessionAgent(activeSession)}`}
+                  session={activeSession}
+                  onError={setError}
+                />
+              )}
+              <button
+                type="button"
+                className={`review-toggle ${activeReviewKey && reviewPanels[activeReviewKey] ? "active" : ""}`}
+                aria-pressed={
+                  !!activeReviewKey && !!reviewPanels[activeReviewKey]
+                }
+                aria-keyshortcuts="Control+Shift+D"
+                title={`${
+                  repositoryReview || activeReviewCount?.isRepository
+                    ? "Review repository changes shared by sessions using this checkout"
+                    : "Review this session's worktree changes"
+                } (Ctrl+Shift+D)`}
+                onClick={toggleReview}
+              >
+                <span>
+                  Review changes
+                  {activeReviewCount?.count !== undefined
+                    ? ` (${activeReviewCount.count})`
+                    : ""}
+                </span>
+                <kbd>Ctrl+Shift+D</kbd>
+              </button>
+            </div>
+            <div className="session-workarea">
+              <div className="terminal-body">
+                {workspace.sessions
+                  .filter((session) => startedSessionIds.has(session.id))
+                  .map((session) => (
+                    <TerminalPane
+                      key={session.id}
+                      session={session}
+                      visible={session.id === activeSession?.id}
+                      theme={theme}
+                      restartToken={restartTokens[session.id] ?? 0}
+                      focusToken={
+                        terminalFocus.id === session.id
+                          ? terminalFocus.token
+                          : 0
+                      }
+                      onStateChange={handleTerminalStateChange}
+                    />
+                  ))}
+                {activeSession && !activeSessionStarted && (
+                  <div className="dormant-session">
+                    <span className="dormant-eyebrow">Saved session</span>
+                    <h2>{activeSession.name}</h2>
+                    <div className="dormant-meta">
+                      <span
+                        className={`agent-badge ${sessionAgent(activeSession)}`}
+                      >
+                        {agentLabel(sessionAgent(activeSession))}
+                      </span>
+                      <span>{repository.name}</span>
+                      {activeBranch && (
+                        <span className="dormant-meta-chip">
+                          <GitBranch size={12} />
+                          {activeBranch}
+                        </span>
+                      )}
+                      {activeSession.model && (
+                        <code>{activeSession.model}</code>
+                      )}
+                      {activeSize && <span>{activeSize}</span>}
+                      <code title={activeSession.id}>
+                        {shortSessionId(activeSession.id)}
+                      </code>
+                      {activeRelativeTime && <span>{activeRelativeTime}</span>}
+                    </div>
+                    <p>
+                      This session is paused to save memory. Resume it anytime
+                      to pick up where you left off.
+                    </p>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      onClick={() => startSession(activeSession.id)}
+                    >
+                      <Play size={14} /> Resume session
+                    </button>
+                  </div>
+                )}
+                {!sessions.length && (
+                  <div className="empty-terminals">
+                    <h2>No sessions in {repository.name}</h2>
+                    <p>
+                      Click <strong>+</strong> beside {repository.name} or
+                      launch an agent below.
+                    </p>
+                    <div className="empty-agent-actions">
+                      {AGENTS.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={
+                            item.id === DEFAULT_AGENT
+                              ? "primary-button"
+                              : "secondary-button"
+                          }
+                          onClick={() => addSession(repository, item.id)}
+                        >
+                          <Plus size={14} /> {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
               {workspace.sessions
-                .filter((session) => startedSessionIds.has(session.id))
+                .filter((session) => session.id in reviewPanels)
                 .map((session) => (
-                  <TerminalPane
-                    key={session.id}
+                  <ReviewChanges
+                    key={`${session.id}:${sessionAgent(session)}`}
                     session={session}
-                    visible={session.id === activeSession?.id}
-                    theme={theme}
-                    restartToken={restartTokens[session.id] ?? 0}
-                    onStateChange={handleTerminalStateChange}
+                    onFocusCli={() => {
+                      selectAndResumeSession(session);
+                      setTerminalFocus((previous) => ({
+                        id: session.id,
+                        token: previous.token + 1,
+                      }));
+                    }}
+                    visible={
+                      !repositoryReview &&
+                      session.id === activeSession?.id &&
+                      !!reviewPanels[session.id]
+                    }
+                    onClose={() =>
+                      setReviewPanels((previous) => ({
+                        ...previous,
+                        [session.id]: false,
+                      }))
+                    }
                   />
                 ))}
-              {activeSession && !activeSessionStarted && (
-                <div className="dormant-session">
-                  <span className="dormant-eyebrow">Saved session</span>
-                  <h2>{activeSession.name}</h2>
-                  <div className="dormant-meta">
-                    <span
-                      className={`agent-badge ${sessionAgent(activeSession)}`}
-                    >
-                      {agentLabel(sessionAgent(activeSession))}
-                    </span>
-                    <span>{repository.name}</span>
-                    {activeBranch && (
-                      <span className="dormant-meta-chip">
-                        <GitBranch size={12} />
-                        {activeBranch}
-                      </span>
-                    )}
-                    {activeSession.model && <code>{activeSession.model}</code>}
-                    {activeSize && <span>{activeSize}</span>}
-                    <code title={activeSession.id}>
-                      {shortSessionId(activeSession.id)}
-                    </code>
-                    {activeRelativeTime && <span>{activeRelativeTime}</span>}
-                  </div>
-                  <p>
-                    This session is paused to save memory. Resume it anytime to
-                    pick up where you left off.
-                  </p>
-                  <button
-                    type="button"
-                    className="primary-button"
-                    onClick={() => startSession(activeSession.id)}
-                  >
-                    <Play size={14} /> Resume session
-                  </button>
-                </div>
-              )}
-              {!sessions.length && (
-                <div className="empty-terminals">
-                  <h2>No sessions in {repository.name}</h2>
-                  <p>
-                    Click <strong>+</strong> beside {repository.name} or launch
-                    an agent below.
-                  </p>
-                  <div className="empty-agent-actions">
-                    {AGENTS.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={
-                          item.id === DEFAULT_AGENT
-                            ? "primary-button"
-                            : "secondary-button"
-                        }
-                        onClick={() => addSession(repository, item.id)}
-                      >
-                        <Plus size={14} /> {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {workspace.repositories
+                .filter((repo) => reviewKey(repo) in reviewPanels)
+                .map((repo) => (
+                  <ReviewChanges
+                    key={reviewKey(repo)}
+                    repository={repo}
+                    visible={
+                      repositoryReview &&
+                      repo.path === repository.path &&
+                      !!reviewPanels[reviewKey(repo)]
+                    }
+                    onClose={() => {
+                      setReviewPanels((previous) => ({
+                        ...previous,
+                        [reviewKey(repo)]: false,
+                      }));
+                      setRepositoryReviews((previous) => ({
+                        ...previous,
+                        [repo.path]: false,
+                      }));
+                    }}
+                  />
+                ))}
             </div>
           </main>
         ) : (
