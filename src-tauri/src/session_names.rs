@@ -114,7 +114,7 @@ pub fn detect_worktree(start: &Path) -> Option<String> {
     None
 }
 
-fn clean_windows_path(raw: &str) -> String {
+pub(super) fn clean_windows_path(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(unc) = trimmed.strip_prefix("\\\\?\\UNC\\") {
         format!("\\\\{unc}")

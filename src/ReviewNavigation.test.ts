@@ -126,12 +126,16 @@ describe("repository and worktree review navigation", () => {
       },
     };
     vi.mocked(invoke).mockImplementation(async (command, args) => {
-      expect(command).toBe("review_change_count");
-      const target = (args as { target: { id?: string; repository: string } })
-        .target;
-      const result = results[target.id ?? target.repository];
-      if (!result) throw new Error("Recorded directory unavailable");
-      return result;
+      expect(command).toBe("review_change_counts");
+      const { targets } = args as {
+        targets: { id?: string; repository: string }[];
+      };
+      return targets.map(
+        (target) =>
+          results[target.id ?? target.repository] ?? {
+            error: "Recorded directory unavailable",
+          },
+      );
     });
     host = document.createElement("div");
     document.body.append(host);
@@ -179,8 +183,16 @@ describe("repository and worktree review navigation", () => {
     expect(onReviewSession).not.toHaveBeenCalled();
     await act(async () => horizontalCount.click());
     expect(onReviewSession).toHaveBeenCalledExactlyOnceWith(isolated);
-    expect(invoke).toHaveBeenCalledWith("review_change_count", {
-      target: { scope: "repository", repository: repository.path },
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("review_change_counts", {
+      targets: [
+        { scope: "repository", repository: repository.path },
+        ...sessions.map((session) => ({
+          scope: "session",
+          id: session.id,
+          repository: session.repository,
+          agent: session.agent,
+        })),
+      ],
     });
   });
 
@@ -202,5 +214,36 @@ describe("repository and worktree review navigation", () => {
       )?.textContent,
     ).toBe("2");
     expect(latest.repositories[repository.path].count).toBe(1);
+  });
+
+  it("does not overlap pending batches and retries after a batch failure", async () => {
+    let reject!: (error: Error) => void;
+    vi.mocked(invoke).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+    );
+    await render();
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => reject(new Error("Count worker unavailable")));
+    expect(latest.repositories[repository.path].error).toContain(
+      "Count worker unavailable",
+    );
+    expect(latest.sessions[shared.id].error).toContain(
+      "Count worker unavailable",
+    );
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(latest.repositories[repository.path].count).toBe(1);
+    expect(latest.sessions[isolated.id].count).toBe(3);
+  });
+
+  it("does not assign counts from a mismatched batch response", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce([]);
+    await render();
+    expect(latest.sessions[shared.id].error).toContain("does not match");
+    expect(latest.repositories[repository.path].count).toBeUndefined();
   });
 });

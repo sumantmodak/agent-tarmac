@@ -196,34 +196,48 @@ impl ReviewTarget {
     }
 }
 
-fn review_root(
+fn review_directory(
     copilot: &std::path::Path,
     claude: &std::path::Path,
     target: &ReviewTarget,
-) -> Result<String, String> {
-    let directory = match target {
+) -> Result<Option<String>, String> {
+    match target {
         ReviewTarget::Session { id, agent, .. } => {
-            session_names::review_directory(copilot, claude, id, *agent)?
+            session_names::review_directory(copilot, claude, id, *agent)
         }
-        ReviewTarget::Repository { .. } => None,
-    };
-    review::resolve_root(target.repository(), directory.as_deref())
+        ReviewTarget::Repository { .. } => Ok(None),
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ReviewCountResult {
+    Count(review::ChangeSummary),
+    Error { error: String },
 }
 
 #[tauri::command]
-async fn review_change_count(
+async fn review_change_counts(
     app: tauri::AppHandle,
-    target: ReviewTarget,
-) -> Result<review::ChangeSummary, String> {
+    targets: Vec<ReviewTarget>,
+) -> Result<Vec<ReviewCountResult>, String> {
     let copilot = copilot_home(&app)?;
     let claude = claude_home(&app)?;
     blocking(move || {
-        let root = review_root(&copilot, &claude, &target)?;
-        Ok(review::ChangeSummary {
-            is_repository: review::is_repository_root(target.repository(), &root)?,
-            count: review::change_count(&root)?,
-            root,
-        })
+        let locations: Vec<_> = targets
+            .iter()
+            .map(|target| review::ReviewLocation {
+                repository: target.repository().to_owned(),
+                directory: review_directory(&copilot, &claude, target),
+            })
+            .collect();
+        Ok(review::change_counts(&locations)?
+            .into_iter()
+            .map(|result| match result {
+                Ok(count) => ReviewCountResult::Count(count),
+                Err(error) => ReviewCountResult::Error { error },
+            })
+            .collect())
     })
     .await
 }
@@ -236,9 +250,10 @@ async fn review_changes(
     let copilot = copilot_home(&app)?;
     let claude = claude_home(&app)?;
     blocking(move || {
-        let root = review_root(&copilot, &claude, &target)?;
-        let mut snapshot = review::snapshot(target.session().map(|(id, _)| id), &root)?;
-        snapshot.is_repository = review::is_repository_root(target.repository(), &root)?;
+        let directory = review_directory(&copilot, &claude, &target)?;
+        let scope = review::resolve_root(target.repository(), directory.as_deref())?;
+        let mut snapshot = review::snapshot(target.session().map(|(id, _)| id), &scope.root)?;
+        snapshot.is_repository = scope.is_repository;
         Ok(snapshot)
     })
     .await
@@ -263,10 +278,11 @@ async fn prepare_review_feedback(
     let copilot = copilot_home(&app)?;
     let claude = claude_home(&app)?;
     blocking(move || {
-        let root = review_root(&copilot, &claude, &feedback.target)?;
+        let directory = review_directory(&copilot, &claude, &feedback.target)?;
+        let scope = review::resolve_root(feedback.target.repository(), directory.as_deref())?;
         review::feedback(
             feedback.target.session(),
-            &root,
+            &scope.root,
             &feedback.root,
             &feedback.file_id,
             &feedback.fingerprint,
@@ -405,7 +421,7 @@ pub fn run() {
             get_system_stats,
             git_status,
             review_changes,
-            review_change_count,
+            review_change_counts,
             prepare_review_feedback,
             git_diff,
             git_stage,

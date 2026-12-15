@@ -148,6 +148,14 @@ describe("session-bound review panel", () => {
   ) {
     await act(async () => {
       const editor = panel().querySelector<HTMLElement>(".review-code")!;
+      if (notify)
+        editor.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            button: 0,
+            pointerId: 7,
+            bubbles: true,
+          }),
+        );
       const text = editor.querySelectorAll("[data-code-row]")[row].firstChild!;
       const range = document.createRange();
       range.setStart(text, start);
@@ -155,7 +163,9 @@ describe("session-bound review panel", () => {
       window.getSelection()!.removeAllRanges();
       window.getSelection()!.addRange(range);
       if (notify)
-        editor.dispatchEvent(new Event("pointerup", { bubbles: true }));
+        editor.dispatchEvent(
+          new PointerEvent("pointerup", { pointerId: 7, bubbles: true }),
+        );
     });
   }
 
@@ -337,6 +347,50 @@ describe("session-bound review panel", () => {
     root = createRoot(host);
     await render();
     expect(panel().style.flexBasis).toBe("576px");
+  });
+
+  it("persists a dragged width only when the resize finishes", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        return new DOMRect(
+          0,
+          0,
+          this.classList.contains("review-panel") ? 560 : 1000,
+          600,
+        );
+      },
+    );
+    await render();
+    await draft();
+    const key = "agent-tarmac.review.v1:copilot:session-one";
+    const before = localStorage.getItem(key);
+    const handle = panel().querySelector<HTMLElement>(
+      '[aria-label="Resize Review changes"]',
+    )!;
+    await act(async () =>
+      handle.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          button: 0,
+          pointerId: 1,
+          clientX: 700,
+          bubbles: true,
+        }),
+      ),
+    );
+    for (const clientX of [690, 650, 600]) {
+      await act(async () =>
+        window.dispatchEvent(
+          new PointerEvent("pointermove", { pointerId: 1, clientX }),
+        ),
+      );
+      expect(localStorage.getItem(key)).toBe(before);
+    }
+    expect(panel().style.flexBasis).toBe("660px");
+    await act(async () =>
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 })),
+    );
+    expect(JSON.parse(localStorage.getItem(key)!).width).toBe(660);
+    expect(panel().querySelector("textarea")?.value).toBe("Please retry once");
   });
 
   it("cleans up an interrupted resize on blur, pointer cancellation, hide and unmount", async () => {
@@ -1093,6 +1147,148 @@ describe("session-bound review panel", () => {
     expect(panel().querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("captures a selection released outside the diff and replaces the previous draft", async () => {
+    await render();
+    await draft();
+    const editor = panel().querySelector<HTMLElement>(".review-code")!;
+    await act(async () =>
+      editor.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          button: 0,
+          pointerId: 7,
+          bubbles: true,
+        }),
+      ),
+    );
+    await select(1, 6, 11, false);
+    await act(async () =>
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 8 })),
+    );
+    expect(panel().querySelector("textarea")?.value).toBe("Please retry once");
+    await act(async () =>
+      document.body.dispatchEvent(
+        new PointerEvent("pointerup", { pointerId: 7, bubbles: true }),
+      ),
+    );
+    expect(panel().querySelector(".review-context pre")?.textContent).toBe(
+      "after",
+    );
+    expect(panel().querySelector("textarea")?.value).toBe("");
+    await click("Copy context for CLI");
+    expect(invoke).toHaveBeenLastCalledWith("prepare_review_feedback", {
+      feedback: expect.objectContaining({
+        selection: {
+          hunk: 0,
+          startRow: 1,
+          endRow: 1,
+          startColumn: 6,
+          endColumn: 11,
+        },
+        comment: "",
+      }),
+    });
+  });
+
+  it.each(["pointercancel", "blur", "hide", "unmount"])(
+    "cleans up an unfinished selection on %s",
+    async (finish) => {
+      await render();
+      const editor = panel().querySelector<HTMLElement>(".review-code")!;
+      await act(async () =>
+        editor.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            button: 0,
+            pointerId: 7,
+            bubbles: true,
+          }),
+        ),
+      );
+      await select(1, 6, 11, false);
+      if (finish === "hide") await render(second.id);
+      else if (finish === "unmount") {
+        await act(async () => root.unmount());
+        root = createRoot(host);
+      } else {
+        await act(async () =>
+          window.dispatchEvent(new PointerEvent(finish, { pointerId: 7 })),
+        );
+      }
+      await act(async () =>
+        window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 })),
+      );
+      if (finish === "unmount") await render();
+      expect(panel().querySelector(".review-comment")).toBeNull();
+    },
+  );
+
+  it("blocks modified deletion/enter keys and native editing beforeinput without blocking navigation or copy", async () => {
+    await render();
+    const editor = panel().querySelector<HTMLElement>(".review-code")!;
+    for (const key of ["Backspace", "Delete", "Enter"]) {
+      for (const modifiers of [
+        {},
+        { ctrlKey: true },
+        { metaKey: true },
+        { ctrlKey: true, shiftKey: true },
+      ]) {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          ...modifiers,
+          bubbles: true,
+          cancelable: true,
+        });
+        await act(async () => editor.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(true);
+      }
+    }
+    for (const inputType of [
+      "deleteWordBackward",
+      "deleteWordForward",
+      "insertFromPaste",
+      "insertCompositionText",
+      "historyUndo",
+    ]) {
+      const event = new InputEvent("beforeinput", {
+        inputType,
+        data: "replacement",
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => editor.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(true);
+    }
+    for (const options of [
+      { key: "ArrowRight", shiftKey: true },
+      { key: "c", ctrlKey: true },
+    ]) {
+      const event = new KeyboardEvent("keydown", {
+        ...options,
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => editor.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(editor.querySelector("[data-code-row]")?.textContent).toBe(
+      "const before = 1;",
+    );
+  });
+
+  it.each([0, 1])(
+    "disables whole-hunk comments for %s empty-text rows",
+    async (rows) => {
+      states[first.id].files[0].hunks[0].rows = rows
+        ? [{ kind: "add", oldLine: null, newLine: 1, text: "" }]
+        : [];
+      await render();
+      const action = button("Comment on hunk");
+      expect(action.disabled).toBe(true);
+      expect(action.title).toContain("no selectable code text");
+      await act(async () => action.click());
+      expect(panel().querySelector(".review-comment")).toBeNull();
+    },
+  );
+
   it("replaces selection during pending validation without copying the previous context", async () => {
     await render();
     await draft();
@@ -1187,6 +1383,25 @@ describe("session-bound review panel", () => {
       localStorage.getItem("agent-tarmac.review.v1:copilot:session-one"),
     ).toBe("{broken");
   });
+
+  it.each([
+    { drafts: [], activeDraft: null },
+    { drafts: "invalid", activeDraft: null },
+    { drafts: {}, activeDraft: "toString" },
+    { drafts: {}, activeDraft: "__proto__" },
+  ])("rejects malformed or inherited stored drafts: %j", async (invalid) => {
+    const key = "agent-tarmac.review.v1:copilot:session-one";
+    const raw = JSON.stringify({
+      repository: first.repository,
+      filter: "all",
+      collapsed: [],
+      ...invalid,
+    });
+    localStorage.setItem(key, raw);
+    await render();
+    expect(panel().textContent).toContain("Could not restore review drafts");
+    expect(localStorage.getItem(key)).toBe(raw);
+  });
 });
 
 describe("native code text selection", () => {
@@ -1259,5 +1474,48 @@ describe("native code text selection", () => {
     browserSelection.removeAllRanges();
     browserSelection.addRange(range);
     expect(selectedCode(hunk, readCodeSelection(editor, 0)!)).toBe("\n\n");
+  });
+
+  it("rejects empty-row DOM ranges and zero-length stored drafts while retaining newline selections", () => {
+    const editor = document.createElement("div");
+    const line = document.createElement("div");
+    const code = document.createElement("span");
+    code.dataset.codeRow = "0";
+    line.append(code);
+    editor.append(line);
+    document.body.append(editor);
+    const range = document.createRange();
+    range.setStart(code, 0);
+    range.setEnd(line, 1);
+    const selection = window.getSelection()!;
+    selection.addRange(range);
+    expect(selection.isCollapsed).toBe(false);
+    expect(readCodeSelection(editor, 0)).toBeNull();
+    const emptyFile = file("blank.txt");
+    emptyFile.hunks[0].rows = [
+      { kind: "add", text: "", oldLine: null, newLine: 1 },
+    ];
+    const draft: ReviewDraft = {
+      file: emptyFile,
+      root: first.repository,
+      text: "comment",
+      selection: {
+        hunk: 0,
+        startRow: 0,
+        endRow: 0,
+        startColumn: 0,
+        endColumn: 0,
+      },
+    };
+    expect(isReviewDraft(draft)).toBe(false);
+    emptyFile.hunks[0].rows.push({
+      kind: "add",
+      text: "",
+      oldLine: null,
+      newLine: 2,
+    });
+    draft.selection.endRow = 1;
+    expect(isReviewDraft(draft)).toBe(true);
+    expect(selectedCode(emptyFile.hunks[0], draft.selection)).toBe("\n");
   });
 });

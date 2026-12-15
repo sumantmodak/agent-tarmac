@@ -1,8 +1,9 @@
 use crate::git;
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
+use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -33,12 +34,21 @@ pub struct ChangeSummary {
     pub is_repository: bool,
 }
 
-pub fn is_repository_root(repository: &str, root: &str) -> Result<bool, String> {
-    let repository = git::repository(repository)?;
-    let canonical = |path| {
-        std::fs::canonicalize(path).map_err(|e| format!("Cannot resolve review directory: {e}"))
-    };
-    Ok(canonical(repository.path())? == canonical(root)?)
+#[derive(Debug)]
+pub struct ResolvedRoot {
+    pub root: String,
+    pub is_repository: bool,
+}
+
+pub struct ReviewLocation {
+    pub repository: String,
+    pub directory: Result<Option<String>, String>,
+}
+
+#[derive(Clone)]
+struct Checkout {
+    root: String,
+    common: PathBuf,
 }
 
 #[derive(Debug, Serialize)]
@@ -152,30 +162,149 @@ fn text(repo: &str, args: &[&str]) -> Result<String, String> {
         .map_err(|_| "Git metadata is not valid UTF-8".into())
 }
 
-pub fn resolve_root(repository: &str, cwd: Option<&str>) -> Result<String, String> {
-    let repo = git::repository(repository)?;
-    let Some(cwd) = cwd.filter(|s| !s.is_empty()) else {
-        return Ok(repo.path().to_owned());
-    };
-    let target = git::repository(cwd)
-        .map_err(|e| format!("The session's recorded working directory is unavailable: {e}"))?;
-    let common = |path: &str| -> Result<_, String> {
-        let dir = text(
-            path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
-        std::fs::canonicalize(dir).map_err(|e| e.to_string())
-    };
-    if common(repo.path())? != common(target.path())? {
+fn checkout(path: &str) -> Result<Checkout, String> {
+    let metadata = text(
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+    )?;
+    let mut lines = metadata.lines();
+    let root = lines.next().ok_or("Missing Git checkout root")?;
+    let common = lines.next().ok_or("Missing Git common directory")?;
+    if lines.next().is_some() {
+        return Err("Unsupported Git directory metadata".into());
+    }
+    let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let root = root.to_str().ok_or("Git directory is not valid UTF-8")?;
+    Ok(Checkout {
+        root: crate::session_names::clean_windows_path(root),
+        common: std::fs::canonicalize(common).map_err(|e| e.to_string())?,
+    })
+}
+
+fn resolve_checkout(repo: &Checkout, target: &Checkout) -> Result<ResolvedRoot, String> {
+    if repo.common != target.common {
         return Err("The session's recorded directory belongs to a different repository. Resume it in the correct repository before reviewing.".into());
     }
-    Ok(target.path().to_owned())
+    Ok(ResolvedRoot {
+        root: target.root.clone(),
+        is_repository: repo.root == target.root,
+    })
+}
+
+pub fn resolve_root(repository: &str, cwd: Option<&str>) -> Result<ResolvedRoot, String> {
+    let repo = checkout(repository)?;
+    let Some(cwd) = cwd.filter(|s| !s.is_empty()) else {
+        return resolve_checkout(&repo, &repo);
+    };
+    if cwd == repository {
+        return resolve_checkout(&repo, &repo);
+    }
+    let target = checkout(cwd)
+        .map_err(|e| format!("The session's recorded working directory is unavailable: {e}"))?;
+    resolve_checkout(&repo, &target)
+}
+
+fn parallel_map<T: Sync, U: Send>(
+    items: &[T],
+    work: impl Fn(&T) -> U + Sync,
+) -> Result<Vec<U>, String> {
+    std::thread::scope(|scope| {
+        let workers = items.len().min(4);
+        let handles: Vec<_> = (0..workers)
+            .map(|worker| {
+                let work = &work;
+                scope.spawn(move || {
+                    items
+                        .iter()
+                        .enumerate()
+                        .skip(worker)
+                        .step_by(workers)
+                        .map(|(index, item)| (index, work(item)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(items.len());
+        for handle in handles {
+            results.extend(handle.join().map_err(|_| "Review count worker failed")?);
+        }
+        results.sort_unstable_by_key(|(index, _)| *index);
+        Ok(results.into_iter().map(|(_, result)| result).collect())
+    })
+}
+
+pub fn change_counts(
+    locations: &[ReviewLocation],
+) -> Result<Vec<Result<ChangeSummary, String>>, String> {
+    change_counts_with(locations, checkout, change_count)
+}
+
+fn change_counts_with(
+    locations: &[ReviewLocation],
+    resolve: impl Fn(&str) -> Result<Checkout, String> + Sync,
+    count: impl Fn(&str) -> Result<usize, String> + Sync,
+) -> Result<Vec<Result<ChangeSummary, String>>, String> {
+    let mut directories = HashMap::new();
+    for location in locations {
+        if let Ok(directory) = &location.directory {
+            directories.insert(location.repository.as_str(), ());
+            if let Some(directory) = directory.as_deref().filter(|s| !s.is_empty()) {
+                directories.insert(directory, ());
+            }
+        }
+    }
+    let directories: Vec<_> = directories.into_keys().collect();
+    let checkouts = parallel_map(&directories, |path| resolve(path))?;
+    let checkouts: HashMap<_, _> = directories.into_iter().zip(checkouts).collect();
+    let scopes: Vec<_> = locations
+        .iter()
+        .map(|location| {
+            let directory = location.directory.as_ref().map_err(Clone::clone)?;
+            let repo = checkouts[location.repository.as_str()]
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let target = match directory.as_deref().filter(|s| !s.is_empty()) {
+                Some(path) => checkouts[path].as_ref().map_err(|e| {
+                    format!("The session's recorded working directory is unavailable: {e}")
+                })?,
+                None => repo,
+            };
+            resolve_checkout(repo, target)
+        })
+        .collect();
+    let roots: HashMap<_, _> = scopes
+        .iter()
+        .filter_map(|scope| scope.as_ref().ok().map(|scope| (scope.root.as_str(), ())))
+        .collect();
+    let roots: Vec<_> = roots.into_keys().collect();
+    let counts = parallel_map(&roots, |root| count(root))?;
+    let counts: HashMap<_, _> = roots.into_iter().zip(counts).collect();
+    Ok(scopes
+        .iter()
+        .map(|scope| {
+            let scope = scope.as_ref().map_err(Clone::clone)?;
+            Ok(ChangeSummary {
+                count: counts[scope.root.as_str()].clone()?,
+                root: scope.root.clone(),
+                is_repository: scope.is_repository,
+            })
+        })
+        .collect())
 }
 
 fn status(repo: &str) -> Result<Vec<git::FileChange>, String> {
     git::parse_status(&run(
         repo,
         &[
+            "-c",
+            "diff.renames=true",
+            "-c",
+            "status.renames=true",
             "status",
             "--porcelain=v1",
             "-z",
@@ -269,6 +398,8 @@ fn raw_patch(root: &str, file: &ReviewFile) -> Result<Vec<u8>, String> {
         return Ok(bytes);
     }
     let mut args = vec![
+        "-c",
+        "diff.renames=true",
         "diff",
         "--no-ext-diff",
         "--no-textconv",

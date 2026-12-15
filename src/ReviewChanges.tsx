@@ -69,12 +69,14 @@ function readSaved(subject: ReviewSubject): SavedReview & { error: string } {
         !Array.isArray(saved.collapsed) ||
         !saved.collapsed.every((v: unknown) => typeof v === "string") ||
         !saved.drafts ||
+        typeof saved.drafts !== "object" ||
+        Array.isArray(saved.drafts) ||
         !Object.entries(saved.drafts).every(
           ([id, draft]) => isReviewDraft(draft) && draft.file.id === id,
         ) ||
         (saved.activeDraft != null &&
           (typeof saved.activeDraft !== "string" ||
-            !saved.drafts[saved.activeDraft])) ||
+            !Object.hasOwn(saved.drafts, saved.activeDraft))) ||
         (saved.width != null &&
           (typeof saved.width !== "number" ||
             !Number.isFinite(saved.width) ||
@@ -133,23 +135,34 @@ export function useReviewCounts(
       if (pending) return;
       pending = true;
       const result: ReviewCounts = { repositories: {}, sessions: {} };
-      for (const target of JSON.parse(targets) as ReturnType<
-        typeof reviewTarget
-      >[]) {
-        const bucket =
-          target.scope === "session" ? result.sessions : result.repositories;
-        const key = target.scope === "session" ? target.id : target.repository;
-        try {
-          bucket[key] = await invoke<ReviewCount>("review_change_count", {
-            target,
-          });
-        } catch (e) {
+      const batch = JSON.parse(targets) as ReturnType<typeof reviewTarget>[];
+      try {
+        const counts = await invoke<ReviewCount[]>("review_change_counts", {
+          targets: batch,
+        });
+        if (counts.length !== batch.length)
+          throw new Error(
+            "Review count response does not match the requested scopes.",
+          );
+        batch.forEach((target, index) => {
+          const bucket =
+            target.scope === "session" ? result.sessions : result.repositories;
+          const key =
+            target.scope === "session" ? target.id : target.repository;
+          bucket[key] = counts[index];
+        });
+      } catch (e) {
+        for (const target of batch) {
+          const bucket =
+            target.scope === "session" ? result.sessions : result.repositories;
+          const key =
+            target.scope === "session" ? target.id : target.repository;
           bucket[key] = { error: String(e) };
         }
-        if (disposed) return;
+      } finally {
+        pending = false;
       }
       if (!disposed) setCounts(result);
-      pending = false;
     };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 10_000);
@@ -180,6 +193,7 @@ export default function ReviewChanges({
     "idle" | "open" | "hidden"
   >("idle");
   const [width, setWidth] = useState(saved.width);
+  const [persistedWidth, setPersistedWidth] = useState(saved.width);
   const [availableWidth, setAvailableWidth] = useState(0);
   const [resizing, setResizing] = useState(false);
   const [filter, setFilter] = useState(saved.filter);
@@ -196,6 +210,7 @@ export default function ReviewChanges({
   const scrollTop = useRef(0);
   const panel = useRef<HTMLElement>(null);
   const finishResize = useRef<(() => void) | null>(null);
+  const finishSelection = useRef<(() => void) | null>(null);
   const target = JSON.stringify(reviewTarget(subject));
 
   useEffect(() => {
@@ -212,7 +227,7 @@ export default function ReviewChanges({
       saved.error &&
       drafts === saved.drafts &&
       activeDraftId === saved.activeDraft &&
-      width === saved.width &&
+      persistedWidth === saved.width &&
       filter === saved.filter &&
       collapsed.size === saved.collapsed.length
     )
@@ -224,7 +239,7 @@ export default function ReviewChanges({
           repository: repositoryPath,
           drafts,
           activeDraft: activeDraftId,
-          width,
+          width: persistedWidth,
           filter,
           collapsed: [...collapsed],
         }),
@@ -238,7 +253,7 @@ export default function ReviewChanges({
   }, [
     drafts,
     activeDraftId,
-    width,
+    persistedWidth,
     filter,
     collapsed,
     storage,
@@ -256,6 +271,7 @@ export default function ReviewChanges({
     return () => {
       observer.disconnect();
       finishResize.current?.();
+      finishSelection.current?.();
     };
   }, [visible]);
 
@@ -264,6 +280,10 @@ export default function ReviewChanges({
   const clampWidth = (value: number) =>
     Math.min(maxWidth, Math.max(minWidth, value));
   const paneWidth = clampWidth(width ?? availableWidth * 0.56);
+  const updateWidth = (value: number | null) => {
+    setWidth(value);
+    setPersistedWidth(value);
+  };
 
   const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !visible || !panel.current) return;
@@ -272,14 +292,17 @@ export default function ReviewChanges({
     const startX = event.clientX;
     const startWidth = panel.current.getBoundingClientRect().width;
     const pointerId = event.pointerId;
+    let preferredWidth = width;
     setResizing(true);
     document.body.classList.add("resizing-review");
     const move = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== pointerId) return;
-      setWidth(clampWidth(startWidth + startX - moveEvent.clientX));
+      preferredWidth = clampWidth(startWidth + startX - moveEvent.clientX);
+      setWidth(preferredWidth);
     };
     const finish = () => {
       setResizing(false);
+      setPersistedWidth(preferredWidth);
       document.body.classList.remove("resizing-review");
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", release);
@@ -369,6 +392,39 @@ export default function ReviewChanges({
       return next;
     });
     return nextDraft;
+  };
+
+  const startSelection = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    file: ReviewFile,
+    hunkIndex: number,
+  ) => {
+    if (event.button !== 0 || !visible) return;
+    finishSelection.current?.();
+    const editor = event.currentTarget;
+    const pointerId = event.pointerId;
+    const finish = () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", finish);
+      finishSelection.current = null;
+    };
+    const release = (releaseEvent: PointerEvent) => {
+      if (releaseEvent.pointerId !== pointerId) return;
+      finish();
+      const selected = readCodeSelection(editor, hunkIndex);
+      if (selected) {
+        setComposerState("open");
+        choose(file, selected);
+      }
+    };
+    const cancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId === pointerId) finish();
+    };
+    finishSelection.current = finish;
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", finish);
   };
 
   const isStale = (
@@ -656,16 +712,16 @@ export default function ReviewChanges({
         tabIndex={0}
         title="Drag to resize · Double-click to reset"
         onPointerDown={startResize}
-        onDoubleClick={() => setWidth(null)}
+        onDoubleClick={() => updateWidth(null)}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault();
-            setWidth(
+            updateWidth(
               clampWidth(paneWidth + (event.key === "ArrowLeft" ? 16 : -16)),
             );
           } else if (event.key === "Home") {
             event.preventDefault();
-            setWidth(null);
+            updateWidth(null);
           }
         }}
       />
@@ -878,7 +934,22 @@ export default function ReviewChanges({
                             <code>{hunk.header}</code>
                             <button
                               type="button"
+                              disabled={
+                                !hunk.rows.length ||
+                                (hunk.rows.length === 1 && !hunk.rows[0].text)
+                              }
+                              title={
+                                !hunk.rows.length ||
+                                (hunk.rows.length === 1 && !hunk.rows[0].text)
+                                  ? "This hunk has no selectable code text."
+                                  : undefined
+                              }
                               onClick={() => {
+                                if (
+                                  !hunk.rows.length ||
+                                  (hunk.rows.length === 1 && !hunk.rows[0].text)
+                                )
+                                  return;
                                 setComposerState("open");
                                 choose(file, {
                                   hunk: hunkIndex,
@@ -895,6 +966,17 @@ export default function ReviewChanges({
                           </div>
                           <div
                             className="review-code"
+                            ref={(element) => {
+                              if (!element) return;
+                              const prevent = (event: InputEvent) =>
+                                event.preventDefault();
+                              element.addEventListener("beforeinput", prevent);
+                              return () =>
+                                element.removeEventListener(
+                                  "beforeinput",
+                                  prevent,
+                                );
+                            }}
                             role="textbox"
                             aria-label={`Read-only ${file.comparison} diff for ${file.path}`}
                             aria-readonly="true"
@@ -902,7 +984,6 @@ export default function ReviewChanges({
                             contentEditable
                             suppressContentEditableWarning
                             spellCheck={false}
-                            onBeforeInput={(event) => event.preventDefault()}
                             onPaste={(event) => event.preventDefault()}
                             onCut={(event) => event.preventDefault()}
                             onDrop={(event) => event.preventDefault()}
@@ -923,12 +1004,12 @@ export default function ReviewChanges({
                               )
                                 return;
                               if (
+                                ["Backspace", "Delete", "Enter"].includes(
+                                  event.key,
+                                ) ||
                                 (!event.ctrlKey &&
                                   !event.metaKey &&
-                                  (event.key.length === 1 ||
-                                    ["Backspace", "Delete", "Enter"].includes(
-                                      event.key,
-                                    ))) ||
+                                  event.key.length === 1) ||
                                 ((event.ctrlKey || event.metaKey) &&
                                   ["b", "i", "u", "z", "y"].includes(
                                     event.key.toLowerCase(),
@@ -936,16 +1017,9 @@ export default function ReviewChanges({
                               )
                                 event.preventDefault();
                             }}
-                            onPointerUp={(event) => {
-                              const selected = readCodeSelection(
-                                event.currentTarget,
-                                hunkIndex,
-                              );
-                              if (selected) {
-                                setComposerState("open");
-                                choose(file, selected);
-                              }
-                            }}
+                            onPointerDown={(event) =>
+                              startSelection(event, file, hunkIndex)
+                            }
                             onClick={(event) => {
                               if (
                                 composerState !== "idle" &&

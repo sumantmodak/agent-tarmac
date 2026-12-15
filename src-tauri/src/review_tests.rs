@@ -253,22 +253,33 @@ fn resolves_linked_worktree_subdirectories_but_rejects_other_repositories() {
     std::fs::create_dir(linked.join("sub")).unwrap();
     let root = resolve_root(f.repo(), linked.join("sub").to_str()).unwrap();
     assert_eq!(
-        std::fs::canonicalize(root).unwrap(),
+        std::fs::canonicalize(&root.root).unwrap(),
         std::fs::canonicalize(&linked).unwrap()
     );
+    assert!(!root.is_repository);
     f.write("code.txt", "main edit\n");
     std::fs::write(linked.join("code.txt"), "linked edit\n").unwrap();
     let a = snapshot(Some("a"), f.repo()).unwrap();
     let b = snapshot(Some("b"), f.repo()).unwrap();
     assert_eq!(a.files[0].fingerprint, b.files[0].fingerprint);
     let c = snapshot(Some("c"), linked.to_str().unwrap()).unwrap();
-    assert!(is_repository_root(f.repo(), f.repo()).unwrap());
+    assert!(resolve_root(f.repo(), None).unwrap().is_repository);
     assert!(
-        is_repository_root(f.repo(), &resolve_root(f.repo(), Some(f.repo())).unwrap()).unwrap()
+        resolve_root(f.repo(), Some(f.repo()))
+            .unwrap()
+            .is_repository
     );
-    assert!(!is_repository_root(f.repo(), linked.to_str().unwrap()).unwrap());
+    assert!(
+        !resolve_root(f.repo(), linked.to_str())
+            .unwrap()
+            .is_repository
+    );
     // A linked checkout explicitly opened as a repository owns its repository-level count.
-    assert!(is_repository_root(linked.to_str().unwrap(), linked.to_str().unwrap()).unwrap());
+    assert!(
+        resolve_root(linked.to_str().unwrap(), None)
+            .unwrap()
+            .is_repository
+    );
     let repository_snapshot = snapshot(None, f.repo()).unwrap();
     assert!(repository_snapshot.session_id.is_none());
     assert_eq!(
@@ -297,6 +308,119 @@ fn resolves_linked_worktree_subdirectories_but_rejects_other_repositories() {
         .unwrap_err()
         .contains("different repository"));
     assert!(resolve_root(f.repo(), Some("Z:\\missing-worktree")).is_err());
+}
+
+#[test]
+fn count_batch_resolves_directories_once_and_counts_each_canonical_root_once() {
+    let f = Fixture::new();
+    f.write("code.txt", "base\n");
+    f.commit();
+    let linked = f.0.join("linked");
+    f.git(&["worktree", "add", "-b", "linked", linked.to_str().unwrap()]);
+    std::fs::write(f.0.join(".git").join("info").join("exclude"), "linked/\n").unwrap();
+    std::fs::create_dir(linked.join("sub")).unwrap();
+    f.write("code.txt", "main edit\n");
+    std::fs::write(linked.join("new.txt"), "linked edit\n").unwrap();
+    let location = |directory| ReviewLocation {
+        repository: f.repo().into(),
+        directory,
+    };
+    let locations = vec![
+        location(Ok(None)),
+        location(Ok(Some(f.repo().into()))),
+        location(Ok(Some(f.repo().into()))),
+        location(Ok(Some(linked.to_str().unwrap().into()))),
+        location(Ok(Some(linked.join("sub").to_str().unwrap().into()))),
+        location(Err("Unreadable session metadata".into())),
+        location(Ok(Some(f.0.join("missing").to_str().unwrap().into()))),
+    ];
+    let resolutions = std::sync::Mutex::new(HashMap::new());
+    let statuses = std::sync::Mutex::new(HashMap::new());
+    let results = change_counts_with(
+        &locations,
+        |path| {
+            *resolutions
+                .lock()
+                .unwrap()
+                .entry(path.to_owned())
+                .or_insert(0) += 1;
+            checkout(path)
+        },
+        |root| {
+            *statuses.lock().unwrap().entry(root.to_owned()).or_insert(0) += 1;
+            change_count(root)
+        },
+    )
+    .unwrap();
+    for (index, result) in results.iter().take(5).enumerate() {
+        let count = result.as_ref().unwrap();
+        assert_eq!(count.count, 1);
+        assert_eq!(count.is_repository, index < 3);
+    }
+    assert!(results[5].as_ref().unwrap_err().contains("Unreadable"));
+    assert!(results[6].as_ref().unwrap_err().contains("unavailable"));
+    assert_eq!(resolutions.lock().unwrap().len(), 4);
+    assert!(resolutions
+        .lock()
+        .unwrap()
+        .values()
+        .all(|count| *count == 1));
+    assert_eq!(statuses.lock().unwrap().len(), 2);
+    assert!(statuses.lock().unwrap().values().all(|count| *count == 1));
+}
+
+#[test]
+fn count_batch_bounds_parallel_work_and_preserves_individual_failures() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let running = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let results = parallel_map(&[0, 1, 2, 3, 4, 5, 6, 7], |index| {
+        let active = running.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(active, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(20));
+        running.fetch_sub(1, Ordering::SeqCst);
+        if *index == 1 {
+            Err("Slow target failed")
+        } else {
+            Ok(*index)
+        }
+    })
+    .unwrap();
+    assert!(peak.load(Ordering::SeqCst) > 1);
+    assert!(peak.load(Ordering::SeqCst) <= 4);
+    assert_eq!(results[1], Err("Slow target failed"));
+    assert_eq!(results[7], Ok(7));
+    assert!(parallel_map::<u8, u8>(&[], |i| *i).unwrap().is_empty());
+}
+
+#[test]
+fn copy_detection_config_cannot_combine_destination_and_modified_source_patches() {
+    let f = Fixture::new();
+    let source = (0..100)
+        .map(|i| format!("original line {i}\n"))
+        .collect::<String>();
+    f.write("source.txt", &source);
+    f.commit();
+    f.git(&["config", "diff.renames", "copies"]);
+    f.write("copy.txt", &source);
+    f.write("source.txt", source.replacen("line 0", "changed 0", 1));
+    f.git(&["add", "-A"]);
+    let configured = f.git(&["status", "--porcelain=v1", "-z"]);
+    assert!(configured.starts_with(b"C  "), "{configured:?}");
+    let state = f.snapshot();
+    assert_eq!(state.files.len(), 2);
+    for file in &state.files {
+        assert!(!file.hunks.is_empty(), "{}: {:?}", file.path, file.notice);
+        assert!(file.notice.is_none());
+        assert!(prepare(&f, file, "one").is_ok());
+    }
+    let copy = state
+        .files
+        .iter()
+        .find(|file| file.path == "copy.txt")
+        .unwrap();
+    assert_eq!(copy.status, "A");
+    assert_eq!(copy.hunks[0].rows.len(), 100);
 }
 
 #[test]

@@ -159,7 +159,11 @@ export function readCodeSelection(
       segments.push({ row: Number(code.dataset.codeRow), start, end });
     }
   }
-  if (!segments.length) return null;
+  if (
+    !segments.length ||
+    (segments.length === 1 && segments[0].start >= segments[0].end)
+  )
+    return null;
   return {
     hunk,
     startRow: segments[0].row,
@@ -212,6 +216,6 @@ export function isReviewDraft(value: unknown): value is ReviewDraft {
     selection.startColumn <= hunk.rows[selection.startRow].text.length &&
     selection.endColumn <= hunk.rows[selection.endRow].text.length &&
     (selection.startRow !== selection.endRow ||
-      selection.startColumn <= selection.endColumn)
+      selection.startColumn < selection.endColumn)
   );
 }

@@ -221,11 +221,16 @@ export default function App() {
         : undefined;
   const toggleReview = useCallback(() => {
     if (!activeReviewKey) return;
+    if (repository && repositoryReview && reviewPanels[activeReviewKey])
+      setRepositoryReviews((previous) => ({
+        ...previous,
+        [repository.path]: false,
+      }));
     setReviewPanels((previous) => ({
       ...previous,
       [activeReviewKey]: !previous[activeReviewKey],
     }));
-  }, [activeReviewKey]);
+  }, [activeReviewKey, repository, repositoryReview, reviewPanels]);
   const sessionQueryKey = workspace.sessions
     .map((session) => `${session.id}:${sessionAgent(session)}`)
     .join(",");
@@ -754,6 +759,10 @@ export default function App() {
         updatedAt: now,
         ...prefill,
       };
+      setRepositoryReviews((previous) => ({
+        ...previous,
+        [repo.path]: false,
+      }));
       setWorkspace((previous) => ({
         ...previous,
         selectedRepository: repo.path,
@@ -1136,6 +1145,10 @@ export default function App() {
           setHoveredSession(null);
           setContextMenu(null);
           setLaunchMenu(null);
+          setRepositoryReviews((previous) => ({
+            ...previous,
+            [next.repository]: false,
+          }));
           setWorkspace((previous) => ({
             ...previous,
             selectedRepository: next.repository,
@@ -1474,12 +1487,16 @@ export default function App() {
                       repo.path === repository.path &&
                       !!reviewPanels[reviewKey(repo)]
                     }
-                    onClose={() =>
+                    onClose={() => {
                       setReviewPanels((previous) => ({
                         ...previous,
                         [reviewKey(repo)]: false,
-                      }))
-                    }
+                      }));
+                      setRepositoryReviews((previous) => ({
+                        ...previous,
+                        [repo.path]: false,
+                      }));
+                    }}
                   />
                 ))}
             </div>
