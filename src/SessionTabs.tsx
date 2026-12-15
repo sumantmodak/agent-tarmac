@@ -22,6 +22,7 @@ import {
   sessionStatusLabel,
   shortSessionId,
 } from "./workspace";
+import { hasWorktreeReview, type ReviewCounts } from "./review";
 
 interface Props {
   repository: Repository;
@@ -35,6 +36,8 @@ interface Props {
   onOpenNewSessionMenu: (repo: Repository, rect: DOMRect) => void;
   onResumeSession: () => void;
   onCloseSession: (session: Session) => void;
+  reviewCounts: ReviewCounts;
+  onReviewSession: (session: Session) => void;
   onHoverSession: (
     session: Session,
     repository: Repository,
@@ -57,6 +60,8 @@ export default function SessionTabs({
   onOpenNewSessionMenu,
   onResumeSession,
   onCloseSession,
+  reviewCounts,
+  onReviewSession,
   onHoverSession,
   onLeaveSession,
   onContextMenuSession,
@@ -203,6 +208,26 @@ export default function SessionTabs({
                   </span>
                 </span>
               </button>
+              {hasWorktreeReview(reviewCounts.sessions[session.id]) && (
+                <button
+                  type="button"
+                  className="session-change-count"
+                  aria-label={`Review worktree changes for ${session.name}`}
+                  title={
+                    reviewCounts.sessions[session.id]?.error
+                      ? `Could not count changes: ${reviewCounts.sessions[session.id].error}`
+                      : `Review ${reviewCounts.sessions[session.id]?.count ?? "…"} changed files in this session's separate worktree`
+                  }
+                  onClick={() => {
+                    onLeaveSession();
+                    onReviewSession(session);
+                  }}
+                >
+                  {reviewCounts.sessions[session.id]?.error
+                    ? "!"
+                    : reviewCounts.sessions[session.id]?.count}
+                </button>
+              )}
               {session.pinned ? (
                 <span
                   className="horizontal-tab-pin"

@@ -1,4 +1,5 @@
 mod git;
+mod review;
 mod session_markdown;
 mod session_names;
 mod system_stats;
@@ -159,6 +160,123 @@ async fn git_status(repository: String) -> Result<git::GitStatus, String> {
     blocking(move || git::status(&repository)).await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "scope", rename_all = "camelCase")]
+enum ReviewTarget {
+    Session {
+        id: String,
+        repository: String,
+        agent: session_names::AgentKind,
+    },
+    Repository {
+        repository: String,
+    },
+}
+
+impl ReviewTarget {
+    fn repository(&self) -> &str {
+        match self {
+            Self::Session { repository, .. } | Self::Repository { repository } => repository,
+        }
+    }
+
+    fn session(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Repository { .. } => None,
+            Self::Session { id, agent, .. } => Some((
+                id,
+                match agent {
+                    session_names::AgentKind::Agency => "Agency Copilot",
+                    session_names::AgentKind::Copilot => "Copilot",
+                    session_names::AgentKind::Claude => "Claude",
+                    session_names::AgentKind::Terminal => "Terminal",
+                },
+            )),
+        }
+    }
+}
+
+fn review_root(
+    copilot: &std::path::Path,
+    claude: &std::path::Path,
+    target: &ReviewTarget,
+) -> Result<String, String> {
+    let directory = match target {
+        ReviewTarget::Session { id, agent, .. } => {
+            session_names::review_directory(copilot, claude, id, *agent)?
+        }
+        ReviewTarget::Repository { .. } => None,
+    };
+    review::resolve_root(target.repository(), directory.as_deref())
+}
+
+#[tauri::command]
+async fn review_change_count(
+    app: tauri::AppHandle,
+    target: ReviewTarget,
+) -> Result<review::ChangeSummary, String> {
+    let copilot = copilot_home(&app)?;
+    let claude = claude_home(&app)?;
+    blocking(move || {
+        let root = review_root(&copilot, &claude, &target)?;
+        Ok(review::ChangeSummary {
+            is_repository: review::is_repository_root(target.repository(), &root)?,
+            count: review::change_count(&root)?,
+            root,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn review_changes(
+    app: tauri::AppHandle,
+    target: ReviewTarget,
+) -> Result<review::Snapshot, String> {
+    let copilot = copilot_home(&app)?;
+    let claude = claude_home(&app)?;
+    blocking(move || {
+        let root = review_root(&copilot, &claude, &target)?;
+        let mut snapshot = review::snapshot(target.session().map(|(id, _)| id), &root)?;
+        snapshot.is_repository = review::is_repository_root(target.repository(), &root)?;
+        Ok(snapshot)
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewFeedback {
+    target: ReviewTarget,
+    root: String,
+    file_id: String,
+    fingerprint: String,
+    selection: review::Selection,
+    comment: String,
+}
+
+#[tauri::command]
+async fn prepare_review_feedback(
+    app: tauri::AppHandle,
+    feedback: ReviewFeedback,
+) -> Result<String, String> {
+    let copilot = copilot_home(&app)?;
+    let claude = claude_home(&app)?;
+    blocking(move || {
+        let root = review_root(&copilot, &claude, &feedback.target)?;
+        review::feedback(
+            feedback.target.session(),
+            &root,
+            &feedback.root,
+            &feedback.file_id,
+            &feedback.fingerprint,
+            &feedback.selection,
+            &feedback.comment,
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 async fn git_diff(
     repository: String,
@@ -286,6 +404,9 @@ pub fn run() {
             set_app_theme,
             get_system_stats,
             git_status,
+            review_changes,
+            review_change_count,
+            prepare_review_feedback,
             git_diff,
             git_stage,
             git_history,

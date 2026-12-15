@@ -769,6 +769,63 @@ fn read_claude_session(claude_home: &Path, id: &str) -> Option<SessionName> {
     })
 }
 
+pub fn review_directory(
+    copilot_home: &Path,
+    claude_home: &Path,
+    id: &str,
+    agent: AgentKind,
+) -> Result<Option<String>, String> {
+    let id = uuid::Uuid::parse_str(id)
+        .map_err(|_| "Invalid review session UUID")?
+        .to_string();
+    let directory = match agent {
+        AgentKind::Terminal => return Ok(None),
+        AgentKind::Agency | AgentKind::Copilot => {
+            let dir = copilot_home.join("session-state").join(&id);
+            let path = dir.join("workspace.yaml");
+            let file = match std::fs::File::open(&path) {
+                Ok(file) => file,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        && !dir.join("events.jsonl").exists() =>
+                {
+                    return Ok(None)
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "Cannot determine the session worktree from workspace.yaml: {e}"
+                    ))
+                }
+            };
+            let mut yaml = String::new();
+            file.take(65_537)
+                .read_to_string(&mut yaml)
+                .map_err(|e| format!("Cannot read session worktree metadata: {e}"))?;
+            if yaml.len() > 65_536 {
+                return Err("Session worktree metadata exceeds 64 KiB.".into());
+            }
+            let metadata: WorkspaceMetadata = serde_yaml_ng::from_str(&yaml)
+                .map_err(|e| format!("Cannot parse session worktree metadata: {e}"))?;
+            metadata
+                .cwd
+                .filter(|s| !s.trim().is_empty())
+                .or(metadata.git_root)
+        }
+        AgentKind::Claude => {
+            let Some(path) = find_claude_session_file(claude_home, &id) else {
+                return Ok(None);
+            };
+            std::fs::File::open(&path).map_err(|e| {
+                format!("Cannot read the session's recorded working directory: {e}")
+            })?;
+            read_claude_stats(&path).claude_cwd
+        }
+    };
+    directory.map(|s| clean_windows_path(&s)).filter(|s| !s.is_empty())
+        .map(Some)
+        .ok_or_else(|| "Existing agent session has no recorded working directory; review scope cannot be determined safely.".into())
+}
+
 pub fn read_names(
     copilot_home: &Path,
     claude_home: &Path,

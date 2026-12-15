@@ -12,6 +12,7 @@ interface Props {
   visible: boolean;
   theme: AppTheme;
   restartToken?: number;
+  focusToken?: number;
   onStateChange?: (id: string, status: Exclude<SessionStatus, "idle">) => void;
 }
 
@@ -56,6 +57,7 @@ export default function TerminalPane({
   visible,
   theme,
   restartToken = 0,
+  focusToken = 0,
   onStateChange,
 }: Props) {
   const container = useRef<HTMLDivElement>(null);
@@ -219,7 +221,7 @@ export default function TerminalPane({
       terminal.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [visible, generation]);
+  }, [visible, generation, focusToken]);
 
   return (
     <div className="terminal-instance" hidden={!visible}>

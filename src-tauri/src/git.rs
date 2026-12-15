@@ -20,10 +20,10 @@ impl Repository {
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
-    path: String,
-    original_path: Option<String>,
-    index: String,
-    worktree: String,
+    pub(super) path: String,
+    pub(super) original_path: Option<String>,
+    pub(super) index: String,
+    pub(super) worktree: String,
 }
 
 #[derive(Serialize)]
@@ -40,7 +40,7 @@ pub struct GitCommit {
     subject: String,
 }
 
-fn command(repo: &str) -> Command {
+pub(super) fn command(repo: &str) -> Command {
     let mut command = Command::new("git");
     command.args(["--no-pager", "--literal-pathspecs", "-C", repo]);
     command.env("GIT_TERMINAL_PROMPT", "0");
@@ -94,7 +94,7 @@ pub fn repository(path: &str) -> Result<Repository, String> {
     })
 }
 
-fn parse_status(bytes: &[u8]) -> Result<Vec<FileChange>, String> {
+pub(super) fn parse_status(bytes: &[u8]) -> Result<Vec<FileChange>, String> {
     let mut fields = bytes.split(|b| *b == 0).filter(|b| !b.is_empty());
     let mut files = Vec::new();
     while let Some(field) = fields.next() {
@@ -104,14 +104,20 @@ fn parse_status(bytes: &[u8]) -> Result<Vec<FileChange>, String> {
         let renamed = matches!(field[0], b'R' | b'C') || matches!(field[1], b'R' | b'C');
         let original_path = if renamed {
             Some(
-                String::from_utf8_lossy(fields.next().ok_or("Missing source path in Git status")?)
-                    .into_owned(),
+                String::from_utf8(
+                    fields
+                        .next()
+                        .ok_or("Missing source path in Git status")?
+                        .to_vec(),
+                )
+                .map_err(|_| "Git path is not valid UTF-8")?,
             )
         } else {
             None
         };
         files.push(FileChange {
-            path: String::from_utf8_lossy(&field[3..]).into_owned(),
+            path: String::from_utf8(field[3..].to_vec())
+                .map_err(|_| "Git path is not valid UTF-8")?,
             original_path,
             index: (field[0] as char).to_string(),
             worktree: (field[1] as char).to_string(),

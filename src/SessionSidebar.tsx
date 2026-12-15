@@ -38,6 +38,7 @@ import {
   shortSessionId,
   UI_FONTS,
 } from "./workspace";
+import { hasWorktreeReview, type ReviewCounts } from "./review";
 
 interface Props {
   repositories: Repository[];
@@ -65,6 +66,9 @@ interface Props {
   onAddRepository: () => void;
   onSelectRepository: (repo: Repository) => void;
   onSelectSession: (session: Session) => void;
+  reviewCounts: ReviewCounts;
+  onReviewSession: (session: Session) => void;
+  onReviewRepository: (repo: Repository) => void;
   onReorderSession: (
     sourceId: string,
     targetId: string,
@@ -155,7 +159,12 @@ export default function SessionSidebar(props: Props) {
     event: React.PointerEvent<HTMLDivElement>,
   ) => {
     if (event.button !== 0 || needle) return;
-    if ((event.target as HTMLElement).closest(".sidebar-session-close")) return;
+    if (
+      (event.target as HTMLElement).closest(
+        ".sidebar-session-close, .session-change-count",
+      )
+    )
+      return;
 
     const startY = event.clientY;
     const repoPath = session.repository;
@@ -553,6 +562,26 @@ export default function SessionSidebar(props: Props) {
                       <span className="repository-branch">{repo.branch}</span>
                     )}
                   </button>
+                  <button
+                    type="button"
+                    className="repository-change-count session-change-count"
+                    disabled={props.disabled}
+                    aria-label={`Review repository changes for ${repo.name}`}
+                    title={
+                      props.reviewCounts.repositories[repo.path]?.error
+                        ? `Could not count repository changes: ${props.reviewCounts.repositories[repo.path].error}`
+                        : `Review ${props.reviewCounts.repositories[repo.path]?.count ?? "…"} changed files in the repository checkout (shared by sessions using it)`
+                    }
+                    onClick={() => {
+                      props.onLeaveSession();
+                      props.onReviewRepository(repo);
+                    }}
+                  >
+                    {props.reviewCounts.repositories[repo.path]?.error
+                      ? "!"
+                      : (props.reviewCounts.repositories[repo.path]?.count ??
+                        "…")}
+                  </button>
                   <div className="repository-actions">
                     <button
                       type="button"
@@ -713,6 +742,30 @@ export default function SessionSidebar(props: Props) {
                               </span>
                             </span>
                           </button>
+                          {hasWorktreeReview(
+                            props.reviewCounts.sessions[session.id],
+                          ) && (
+                            <button
+                              type="button"
+                              className="session-change-count"
+                              disabled={props.disabled}
+                              aria-label={`Review changes for ${session.name}`}
+                              title={
+                                props.reviewCounts.sessions[session.id]?.error
+                                  ? `Could not count changes: ${props.reviewCounts.sessions[session.id].error}. Open Review changes for details.`
+                                  : `Review ${props.reviewCounts.sessions[session.id]?.count ?? "…"} changed files in this session's separate worktree`
+                              }
+                              onClick={() => {
+                                props.onLeaveSession();
+                                props.onReviewSession(session);
+                              }}
+                            >
+                              {props.reviewCounts.sessions[session.id]?.error
+                                ? "!"
+                                : (props.reviewCounts.sessions[session.id]
+                                    ?.count ?? "…")}
+                            </button>
+                          )}
                           <div className="sidebar-session-trailing">
                             {attention === "waiting" ? (
                               <span
