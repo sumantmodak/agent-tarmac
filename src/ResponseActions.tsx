@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Check, Copy } from "lucide-react";
 import type { Session } from "./types";
@@ -9,19 +15,30 @@ interface Props {
   onError: (message: string) => void;
 }
 
+interface ClaudeResponseStatus {
+  ready: boolean;
+  revision: string | null;
+}
+
 export default function ResponseActions({ session, onError }: Props) {
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<"idle" | "copying" | "copied">("idle");
   const generation = useRef(0);
   const copying = useRef<number | null>(null);
+  const revision = useRef<string | null>(null);
   const agent = sessionAgent(session);
-  const supported = agent === "copilot" || agent === "agency";
+  const supported = agent !== "terminal";
   const working =
     session.activity === "working" || session.activity === "waiting";
   const desktop = isTauri();
+  const transcriptVersion =
+    agent === "claude"
+      ? `${session.turnCount}:${session.updatedAt}:${session.sizeBytes}`
+      : "";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     generation.current += 1;
+    revision.current = null;
     setReady(false);
     setStatus("idle");
     if (!desktop || !supported || working) return;
@@ -32,15 +49,27 @@ export default function ResponseActions({ session, onError }: Props) {
       if (pending) return;
       pending = true;
       try {
-        const available = await invoke<boolean>("is_session_response_ready", {
-          id: session.id,
-          agent,
-        });
+        const result =
+          agent === "claude"
+            ? await invoke<ClaudeResponseStatus>("get_claude_response_status", {
+                id: session.id,
+              })
+            : {
+                ready: await invoke<boolean>("is_session_response_ready", {
+                  id: session.id,
+                  agent,
+                }),
+                revision: null,
+              };
         if (disposed) return;
-        if (!available) {
+        const available =
+          result.ready &&
+          (agent !== "claude" || typeof result.revision === "string");
+        if (!available || revision.current !== result.revision) {
           generation.current += 1;
           setStatus("idle");
         }
+        revision.current = result.revision;
         setReady(available);
         lastError = "";
       } catch (error) {
@@ -64,7 +93,15 @@ export default function ResponseActions({ session, onError }: Props) {
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
     };
-  }, [session.id, agent, supported, working, desktop, onError]);
+  }, [
+    session.id,
+    agent,
+    supported,
+    working,
+    desktop,
+    transcriptVersion,
+    onError,
+  ]);
 
   useEffect(() => {
     if (status !== "copied") return;
@@ -86,6 +123,7 @@ export default function ResponseActions({ session, onError }: Props) {
   const copy = useCallback(async () => {
     if (!canCopy || copying.current === generation.current) return;
     const request = generation.current;
+    const expectedRevision = revision.current;
     copying.current = request;
     setStatus("copying");
     onError("");
@@ -95,8 +133,24 @@ export default function ResponseActions({ session, onError }: Props) {
       const markdown = await invoke<string>("get_session_markdown", {
         id: session.id,
         agent,
+        ...(agent === "claude" ? { expectedRevision } : {}),
       });
       if (request !== generation.current) return;
+      if (!markdown.trim())
+        throw new Error("No completed assistant response is available.");
+      if (agent === "claude") {
+        const latest = await invoke<ClaudeResponseStatus>(
+          "get_claude_response_status",
+          { id: session.id },
+        );
+        if (request !== generation.current) return;
+        if (!latest.ready || latest.revision !== expectedRevision) {
+          setReady(false);
+          throw new Error(
+            "The session transcript changed. Wait for the latest response and try again.",
+          );
+        }
+      }
       await navigator.clipboard.writeText(markdown);
       if (request === generation.current) setStatus("copied");
     } catch (error) {
@@ -169,6 +223,7 @@ export default function ResponseActions({ session, onError }: Props) {
               ? "Copying…"
               : "Copy response as Markdown"}
         </span>
+        <kbd>Ctrl+Shift+M</kbd>
       </button>
     </div>
   );

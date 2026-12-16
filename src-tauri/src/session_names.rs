@@ -452,20 +452,66 @@ pub fn copilot_session_exists(copilot_home: &Path, id: &str) -> bool {
 }
 
 pub fn find_claude_session_file(claude_home: &Path, id: &str) -> Option<PathBuf> {
-    let parsed = uuid::Uuid::parse_str(id).ok()?.to_string();
+    try_find_claude_session_file(claude_home, id).ok().flatten()
+}
+
+pub fn try_find_claude_session_file(
+    claude_home: &Path,
+    id: &str,
+) -> Result<Option<PathBuf>, String> {
+    let parsed = uuid::Uuid::parse_str(id)
+        .map_err(|_| "Invalid session UUID.")?
+        .to_string();
     let target_name = format!("{parsed}.jsonl");
     let projects_dir = claude_home.join("projects");
-    let entries = std::fs::read_dir(projects_dir).ok()?;
-    for entry in entries.flatten() {
+    let entries = match std::fs::read_dir(projects_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "Could not search Claude session transcripts: {error}"
+            ))
+        }
+    };
+    let mut discovery_error = None;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                discovery_error = Some(format!(
+                    "Could not search Claude session transcripts: {error}"
+                ));
+                continue;
+            }
+        };
         let path = entry.path();
-        if path.is_dir() {
+        let metadata = match path.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                discovery_error = Some(format!("Could not inspect Claude session folder: {error}"));
+                continue;
+            }
+        };
+        if metadata.is_dir() {
             let candidate = path.join(&target_name);
-            if candidate.is_file() {
-                return Some(candidate);
+            match candidate.metadata() {
+                Ok(metadata) if metadata.is_file() => return Ok(Some(candidate)),
+                Ok(_) => {
+                    discovery_error = Some("The Claude transcript is not a regular file.".into())
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    discovery_error =
+                        Some(format!("Could not inspect this Claude transcript: {error}"))
+                }
             }
         }
     }
-    None
+    match discovery_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
 }
 
 fn parse_claude_jsonl(events_path: &Path) -> EventsStats {

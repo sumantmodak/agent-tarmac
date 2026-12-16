@@ -108,9 +108,28 @@ async fn get_session_markdown(
     app: tauri::AppHandle,
     id: String,
     agent: session_names::AgentKind,
+    expected_revision: Option<String>,
 ) -> Result<String, String> {
-    let home = copilot_home(&app)?;
-    blocking(move || session_markdown::read_last_response(&home, &id, agent)).await
+    let home = match agent {
+        session_names::AgentKind::Claude => claude_home(&app)?,
+        _ => copilot_home(&app)?,
+    };
+    blocking(move || {
+        session_markdown::read_last_response(&home, &id, agent, expected_revision.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_claude_response_status(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<session_markdown::ResponseStatus, String> {
+    let home = claude_home(&app)?;
+    blocking(move || {
+        session_markdown::response_status(&home, &id, session_names::AgentKind::Claude)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -119,7 +138,10 @@ async fn is_session_response_ready(
     id: String,
     agent: session_names::AgentKind,
 ) -> Result<bool, String> {
-    let home = copilot_home(&app)?;
+    let home = match agent {
+        session_names::AgentKind::Claude => claude_home(&app)?,
+        _ => copilot_home(&app)?,
+    };
     blocking(move || session_markdown::is_response_ready(&home, &id, agent)).await
 }
 
@@ -414,6 +436,7 @@ pub fn run() {
             open_repository,
             get_session_names,
             get_session_markdown,
+            get_claude_response_status,
             is_session_response_ready,
             discover_sessions,
             rename_session,

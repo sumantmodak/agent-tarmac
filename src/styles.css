@@ -2722,7 +2722,8 @@ body.resizing-modal * {
 }
 .review-copy-context kbd,
 .review-shortcuts kbd,
-.review-toggle kbd {
+.review-toggle kbd,
+.terminal-response-copy kbd {
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--canvas);
@@ -2733,7 +2734,8 @@ body.resizing-modal * {
     monospace;
   white-space: nowrap;
 }
-.review-toggle kbd {
+.review-toggle kbd,
+.terminal-response-copy kbd {
   font-size: 9px;
   line-height: 1.2;
 }

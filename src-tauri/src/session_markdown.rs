@@ -1,7 +1,8 @@
-use crate::session_names::AgentKind;
-use serde::Deserialize;
+use crate::session_names::{try_find_claude_session_file, AgentKind};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs::Metadata;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -9,6 +10,14 @@ use std::time::SystemTime;
 
 const IN_PROGRESS: &str = "The latest response is still in progress. Try again after it finishes.";
 const NO_RESPONSE: &str = "No completed assistant response is available for this session.";
+const RESPONSE_CHANGED: &str =
+    "The session transcript changed. Wait for the latest response and try again.";
+
+#[derive(Serialize)]
+pub struct ResponseStatus {
+    ready: bool,
+    revision: Option<String>,
+}
 
 enum ResponseState {
     Ready(String),
@@ -204,34 +213,228 @@ fn parse_response_state(mut reader: impl BufRead) -> Result<ResponseState, Strin
     Ok(ResponseState::Ready(response.text))
 }
 
-fn transcript_path(home: &Path, id: &str, agent: AgentKind) -> Result<PathBuf, String> {
-    if !matches!(agent, AgentKind::Copilot | AgentKind::Agency) {
-        return Err("Copy Markdown currently supports Copilot and Agency sessions only.".into());
-    }
-    let id = uuid::Uuid::parse_str(id).map_err(|_| "Invalid session UUID.")?;
-    Ok(home
-        .join("session-state")
-        .join(id.to_string())
-        .join("events.jsonl"))
+#[derive(Default)]
+struct ClaudeResponse {
+    id: String,
+    text: String,
+    has_tools: bool,
+    stop_reason: Option<String>,
 }
 
-pub fn read_last_response(home: &Path, id: &str, agent: AgentKind) -> Result<String, String> {
-    let path = transcript_path(home, id, agent)?;
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("Could not open this session's transcript: {e}"))?;
-    let length = file
+fn parse_claude_response_state(mut reader: impl BufRead) -> Result<ResponseState, String> {
+    let mut line = Vec::new();
+    let mut line_number = 0;
+    let mut response: Option<ClaudeResponse> = None;
+    let mut seen = HashSet::new();
+    let mut completed = false;
+    let mut interrupted = false;
+
+    loop {
+        line.clear();
+        if reader
+            .read_until(b'\n', &mut line)
+            .map_err(|error| format!("Could not read the Claude transcript: {error}"))?
+            == 0
+        {
+            break;
+        }
+        line_number += 1;
+        // A writer may have flushed a valid JSON prefix but not the complete record yet.
+        if !line.ends_with(b"\n") {
+            return Ok(ResponseState::InProgress);
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let event: Value = serde_json::from_slice(&line).map_err(|_| {
+            format!("The Claude transcript has invalid JSON at line {line_number}.")
+        })?;
+        if event["isSidechain"] == true {
+            continue;
+        }
+        if let Some(uuid) = event["uuid"].as_str() {
+            if !seen.insert(uuid.to_owned()) {
+                continue;
+            }
+        }
+        match event["type"].as_str() {
+            Some("user") => {
+                response = None;
+                completed = false;
+                let content = &event["message"]["content"];
+                interrupted = content
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("[Request interrupted by user"))
+                    || content.as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|block| {
+                            block["type"] == "text"
+                                && block["text"].as_str().is_some_and(|text| {
+                                    text.starts_with("[Request interrupted by user")
+                                })
+                        })
+                    });
+            }
+            Some("assistant") => {
+                completed = false;
+                if event["isApiErrorMessage"] == true {
+                    response = None;
+                    interrupted = true;
+                    continue;
+                }
+                interrupted = false;
+                let message = &event["message"];
+                if message["role"] != "assistant" {
+                    return Err("The Claude response has an invalid message role.".into());
+                }
+                let id = message["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or("The Claude response has no message identity.")?;
+                let blocks = message["content"]
+                    .as_array()
+                    .ok_or("The session uses an unsupported Claude response format.")?;
+                if response.as_ref().is_none_or(|current| current.id != id) {
+                    response = Some(ClaudeResponse {
+                        id: id.to_owned(),
+                        ..ClaudeResponse::default()
+                    });
+                }
+                let current = response.as_mut().unwrap();
+                for block in blocks {
+                    match block["type"].as_str() {
+                        Some("text") => current.text.push_str(
+                            block["text"]
+                                .as_str()
+                                .ok_or("The Claude response contains an invalid text block.")?,
+                        ),
+                        Some("tool_use" | "server_tool_use") => current.has_tools = true,
+                        Some(_) => {}
+                        None => return Err("The Claude response contains an invalid block.".into()),
+                    }
+                }
+                if let Some(reason) = message["stop_reason"].as_str() {
+                    current.stop_reason = Some(reason.to_owned());
+                }
+            }
+            Some("system") => match event["subtype"].as_str() {
+                // Claude 2.1 writes separate content-block records, each of which can
+                // already say end_turn. Only the later turn boundary seals them all.
+                Some("turn_duration") => completed = true,
+                Some("api_error" | "error" | "compact_boundary") => {
+                    response = None;
+                    completed = false;
+                    interrupted = true;
+                }
+                _ => {}
+            },
+            Some("abort" | "error") => {
+                response = None;
+                completed = false;
+                interrupted = true;
+            }
+            Some(_) => {}
+            None => return Err("The Claude transcript contains an invalid event.".into()),
+        }
+    }
+
+    if interrupted {
+        return Ok(ResponseState::Interrupted);
+    }
+    if !completed {
+        return Ok(ResponseState::InProgress);
+    }
+    let Some(response) = response else {
+        return Ok(ResponseState::Missing);
+    };
+    if response.has_tools || response.text.trim().is_empty() {
+        return Ok(ResponseState::Missing);
+    }
+    if !matches!(
+        response.stop_reason.as_deref(),
+        Some("end_turn" | "stop_sequence")
+    ) {
+        return Ok(ResponseState::Interrupted);
+    }
+    Ok(ResponseState::Ready(response.text))
+}
+
+fn parse_for_agent(reader: impl BufRead, agent: AgentKind) -> Result<ResponseState, String> {
+    match agent {
+        AgentKind::Claude => parse_claude_response_state(reader),
+        _ => parse_response_state(reader),
+    }
+}
+
+fn transcript_path(home: &Path, id: &str, agent: AgentKind) -> Result<Option<PathBuf>, String> {
+    if agent == AgentKind::Terminal {
+        return Err("Copy Markdown is unavailable for plain terminal sessions.".into());
+    }
+    if agent == AgentKind::Claude {
+        return try_find_claude_session_file(home, id);
+    }
+    let id = uuid::Uuid::parse_str(id).map_err(|_| "Invalid session UUID.")?;
+    Ok(Some(
+        home.join("session-state")
+            .join(id.to_string())
+            .join("events.jsonl"),
+    ))
+}
+
+fn revision(metadata: &Metadata) -> Result<String, String> {
+    let modified = metadata
+        .modified()
+        .map_err(|error| format!("Could not inspect the transcript timestamp: {error}"))?;
+    Ok(format!("{}:{modified:?}", metadata.len()))
+}
+
+fn snapshot_unchanged(file: &std::fs::File, path: &Path, expected: &str) -> Result<bool, String> {
+    let opened = file
         .metadata()
-        .map_err(|e| format!("Could not inspect this session's transcript: {e}"))?
-        .len();
+        .map_err(|error| format!("Could not inspect the open session transcript: {error}"))?;
+    let current = std::fs::metadata(path)
+        .map_err(|error| format!("Could not inspect this session's transcript: {error}"))?;
+    Ok(revision(&opened)? == expected && revision(&current)? == expected)
+}
+
+pub fn read_last_response(
+    home: &Path,
+    id: &str,
+    agent: AgentKind,
+    expected_revision: Option<&str>,
+) -> Result<String, String> {
+    let path = transcript_path(home, id, agent)?.ok_or(NO_RESPONSE)?;
+    let file = std::fs::File::open(&path)
+        .map_err(|e| format!("Could not open this session's transcript: {e}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("Could not inspect this session's transcript: {e}"))?;
+    let current_revision = revision(&metadata)?;
+    if expected_revision.is_some_and(|expected| expected != current_revision) {
+        return Err(RESPONSE_CHANGED.into());
+    }
     // Read a fixed snapshot rather than chasing a transcript that is still growing.
-    parse_response_state(BufReader::new(file.take(length)))?.into_markdown()
+    let response = parse_for_agent(BufReader::new((&file).take(metadata.len())), agent)?;
+    if agent == AgentKind::Claude && !snapshot_unchanged(&file, &path, &current_revision)? {
+        return Err(RESPONSE_CHANGED.into());
+    }
+    response.into_markdown()
 }
 
 pub fn is_response_ready(home: &Path, id: &str, agent: AgentKind) -> Result<bool, String> {
-    let path = transcript_path(home, id, agent)?;
+    Ok(response_status(home, id, agent)?.ready)
+}
+
+pub fn response_status(home: &Path, id: &str, agent: AgentKind) -> Result<ResponseStatus, String> {
+    let missing = || ResponseStatus {
+        ready: false,
+        revision: None,
+    };
+    let Some(path) = transcript_path(home, id, agent)? else {
+        return Ok(missing());
+    };
     let file = match std::fs::File::open(&path) {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(missing()),
         Err(error) => return Err(format!("Could not open this session's transcript: {error}")),
     };
     let metadata = file
@@ -241,6 +444,7 @@ pub fn is_response_ready(home: &Path, id: &str, agent: AgentKind) -> Result<bool
         .modified()
         .map_err(|e| format!("Could not inspect this session's transcript timestamp: {e}"))?;
     let length = metadata.len();
+    let current_revision = revision(&metadata)?;
     let cache = READINESS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(cached) = cache
         .lock()
@@ -248,24 +452,36 @@ pub fn is_response_ready(home: &Path, id: &str, agent: AgentKind) -> Result<bool
         .get(&path)
         .filter(|cached| cached.length == length && cached.modified == modified)
     {
-        return Ok(cached.ready);
+        return Ok(ResponseStatus {
+            ready: cached.ready,
+            revision: Some(current_revision),
+        });
     }
     let ready = matches!(
-        parse_response_state(BufReader::new(file.take(length)))?,
+        parse_for_agent(BufReader::new((&file).take(length)), agent)?,
         ResponseState::Ready(_)
     );
-    cache
+    if agent == AgentKind::Claude && !snapshot_unchanged(&file, &path, &current_revision)? {
+        return Ok(missing());
+    }
+    let mut cache = cache
         .lock()
-        .map_err(|_| "Could not access the response status cache.")?
-        .insert(
-            path,
-            CachedReadiness {
-                length,
-                modified,
-                ready,
-            },
-        );
-    Ok(ready)
+        .map_err(|_| "Could not access the response status cache.")?;
+    if cache.len() >= 1024 {
+        cache.clear();
+    }
+    cache.insert(
+        path,
+        CachedReadiness {
+            length,
+            modified,
+            ready,
+        },
+    );
+    Ok(ResponseStatus {
+        ready,
+        revision: Some(current_revision),
+    })
 }
 
 #[cfg(test)]
@@ -446,14 +662,18 @@ mod tests {
     fn validates_session_ids_and_supported_agents_before_reading_files() {
         let home = Path::new("unused");
         assert_eq!(
-            read_last_response(home, "..\\outside", AgentKind::Copilot).unwrap_err(),
+            read_last_response(home, "..\\outside", AgentKind::Copilot, None).unwrap_err(),
             "Invalid session UUID."
         );
-        for agent in [AgentKind::Claude, AgentKind::Terminal] {
-            assert!(read_last_response(home, "..\\outside", agent)
+        assert_eq!(
+            read_last_response(home, "..\\outside", AgentKind::Claude, None).unwrap_err(),
+            "Invalid session UUID."
+        );
+        assert!(
+            read_last_response(home, "..\\outside", AgentKind::Terminal, None)
                 .unwrap_err()
-                .contains("Copilot and Agency"));
-        }
+                .contains("plain terminal")
+        );
     }
 
     #[test]
@@ -478,7 +698,7 @@ mod tests {
         for agent in [AgentKind::Copilot, AgentKind::Agency] {
             assert!(is_response_ready(&home, id, agent).unwrap());
             assert_eq!(
-                read_last_response(&home, &id.to_uppercase(), agent).unwrap(),
+                read_last_response(&home, &id.to_uppercase(), agent, None).unwrap(),
                 "**Original**"
             );
         }
@@ -488,20 +708,299 @@ mod tests {
         std::fs::write(&path, transcript(&events)).unwrap();
         assert!(!is_response_ready(&home, id, AgentKind::Copilot).unwrap());
         assert_eq!(
-            read_last_response(&home, id, AgentKind::Copilot).unwrap_err(),
+            read_last_response(&home, id, AgentKind::Copilot, None).unwrap_err(),
             IN_PROGRESS
         );
         events.extend(completed("New answer"));
         std::fs::write(&path, transcript(&events)).unwrap();
         assert!(is_response_ready(&home, id, AgentKind::Copilot).unwrap());
         assert_eq!(
-            read_last_response(&home, id, AgentKind::Copilot).unwrap(),
+            read_last_response(&home, id, AgentKind::Copilot, None).unwrap(),
             "New answer"
         );
         std::fs::write(&path, "not json\n").unwrap();
         assert!(is_response_ready(&home, id, AgentKind::Copilot)
             .unwrap_err()
             .contains("invalid JSON"));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    fn claude_message(id: &str, uuid: &str, content: Value, stop: Value) -> Value {
+        json!({
+            "type":"assistant", "uuid":uuid, "isSidechain":false,
+            "message":{"id":id,"role":"assistant","content":content,"stop_reason":stop}
+        })
+    }
+
+    fn claude_completed(id: &str, text: &str) -> Vec<Value> {
+        vec![
+            json!({"type":"user","uuid":format!("{id}-user"),
+                "message":{"role":"user","content":"Question"}}),
+            claude_message(
+                id,
+                &format!("{id}-text"),
+                json!([
+                    {"type":"text","text":text}
+                ]),
+                json!("end_turn"),
+            ),
+            claude_message(
+                id,
+                &format!("{id}-thinking"),
+                json!([
+                    {"type":"thinking","thinking":"Do not copy","signature":"hidden"}
+                ]),
+                json!("end_turn"),
+            ),
+            json!({"type":"system","subtype":"stop_hook_summary"}),
+            json!({"type":"system","subtype":"turn_duration"}),
+        ]
+    }
+
+    fn parse_claude(events: &[Value]) -> Result<String, String> {
+        parse_claude_response_state(transcript(events).as_bytes())?.into_markdown()
+    }
+
+    #[test]
+    fn claude_joins_message_blocks_exactly_and_excludes_tools_and_reasoning() {
+        let mut events = claude_completed("old", "Old answer");
+        events.push(json!({"type":"user","message":{"content":"Next question"}}));
+        events.push(claude_message(
+            "tools",
+            "tools-1",
+            json!([
+                {"type":"text","text":"Tool commentary"},
+                {"type":"tool_use","id":"tool","name":"Read","input":{}}
+            ]),
+            json!("tool_use"),
+        ));
+        events.push(json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"tool","content":"Tool output"}
+        ]}}));
+        events.push(claude_message(
+            "final",
+            "final-1",
+            json!([
+                {"type":"thinking","thinking":"Private"},
+                {"type":"text","text":" \r\n# Answer\n\n```"},
+                {"type":"redacted_thinking","data":"Private"}
+            ]),
+            json!("end_turn"),
+        ));
+        events.push(claude_message("final", "final-2", json!([
+            {"type":"text","text":"rs\n  code();\n```\n\n"},
+            {"type":"text","text":"| A | B |\n|---|---|\n| 1 | 2 |\n\n- **Bold** [link](https://example.com)  \n\u{1f680}\n"}
+        ]), json!("end_turn")));
+        // The same persisted record can be replayed; it is not another text chunk.
+        events.push(events.last().unwrap().clone());
+        events.push(claude_message(
+            "final",
+            "final-3",
+            json!([
+                {"type":"thinking","thinking":"Private"}
+            ]),
+            json!("end_turn"),
+        ));
+        events.push(json!({"type":"system","subtype":"turn_duration"}));
+        events.push(json!({"type":"last-prompt","lastPrompt":"metadata"}));
+        assert_eq!(parse_claude(&events).unwrap(),
+            " \r\n# Answer\n\n```rs\n  code();\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n- **Bold** [link](https://example.com)  \n\u{1f680}\n");
+    }
+
+    #[test]
+    fn claude_never_uses_end_turn_on_a_single_block_as_the_turn_boundary() {
+        let old = claude_completed("old", "Old answer");
+        let latest = claude_completed("new", "New answer");
+        for count in 1..latest.len() {
+            let mut events = old.clone();
+            events.extend_from_slice(&latest[..count]);
+            assert_eq!(parse_claude(&events).unwrap_err(), IN_PROGRESS);
+        }
+        let mut events = old;
+        events.extend(latest);
+        assert_eq!(parse_claude(&events).unwrap(), "New answer");
+    }
+
+    #[test]
+    fn claude_rejects_partial_malformed_and_unreadable_transcripts() {
+        let original = transcript(&claude_completed("old", "Old answer"));
+        for tail in ["{\"type\":", "{\"type\":\"user\"}", " "] {
+            assert_eq!(
+                parse_claude_response_state(format!("{original}{tail}").as_bytes())
+                    .unwrap()
+                    .into_markdown()
+                    .unwrap_err(),
+                IN_PROGRESS
+            );
+        }
+        assert!(
+            parse_claude_response_state(format!("{original}not json\n").as_bytes())
+                .err()
+                .unwrap()
+                .contains("invalid JSON")
+        );
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("read failed"))
+            }
+        }
+        assert!(parse_claude_response_state(BufReader::new(Broken))
+            .err()
+            .unwrap()
+            .contains("read failed"));
+    }
+
+    #[test]
+    fn claude_refuses_interrupted_failed_truncated_and_tool_only_latest_turns() {
+        for latest in [
+            json!({"type":"user","message":{"content":"[Request interrupted by user]"}}),
+            json!({"type":"user","message":{"content":[
+                {"type":"text","text":"[Request interrupted by user for tool use]"}
+            ]}}),
+            json!({"type":"system","subtype":"api_error"}),
+            json!({"type":"abort"}),
+            json!({"type":"assistant","isApiErrorMessage":true,
+                "message":{"id":"failure","role":"assistant","stop_reason":"stop_sequence",
+                    "content":[{"type":"text","text":"API Error: synthetic"}]}}),
+        ] {
+            let mut events = claude_completed("old", "Old answer");
+            events.push(latest);
+            events.push(json!({"type":"system","subtype":"turn_duration"}));
+            assert!(parse_claude(&events).unwrap_err().contains("interrupted"));
+            events.extend(claude_completed("recovered", "Recovered"));
+            assert_eq!(parse_claude(&events).unwrap(), "Recovered");
+        }
+        for stop in [json!("max_tokens"), json!("refusal"), Value::Null] {
+            let mut events = claude_completed("old", "Old answer");
+            events.push(claude_message(
+                "partial",
+                "partial",
+                json!([
+                    {"type":"text","text":"Truncated"}
+                ]),
+                stop,
+            ));
+            events.push(json!({"type":"system","subtype":"turn_duration"}));
+            assert!(parse_claude(&events).is_err());
+        }
+        for blocks in [
+            json!([{"type":"text","text":"Commentary"},{"type":"tool_use","name":"Read"}]),
+            json!([{"type":"thinking","thinking":"Private"}]),
+            json!([{"type":"text","text":" \r\n\t"}]),
+            json!([]),
+        ] {
+            let mut events = claude_completed("old", "Old answer");
+            events.push(claude_message(
+                "latest",
+                "latest",
+                blocks,
+                json!("end_turn"),
+            ));
+            events.push(json!({"type":"system","subtype":"turn_duration"}));
+            assert_eq!(parse_claude(&events).unwrap_err(), NO_RESPONSE);
+        }
+    }
+
+    #[test]
+    fn claude_ignores_sidechain_records_but_never_skips_an_invalid_parent_response() {
+        let mut events = claude_completed("parent", "Parent answer");
+        for mut child in claude_completed("child", "Child answer") {
+            child["isSidechain"] = json!(true);
+            events.push(child);
+        }
+        assert_eq!(parse_claude(&events).unwrap(), "Parent answer");
+        for latest in [
+            claude_message(
+                "latest",
+                "latest",
+                json!([{"type":"text","text":null}]),
+                json!("end_turn"),
+            ),
+            claude_message(
+                "latest",
+                "latest",
+                json!("Unsupported content"),
+                json!("end_turn"),
+            ),
+            json!({"type":"assistant","message":{"role":"assistant","content":[]}}),
+            json!({"type":"assistant","message":{"id":"latest","role":"user","content":[]}}),
+        ] {
+            let mut input = events.clone();
+            input.push(latest);
+            assert!(parse_claude(&input).is_err());
+        }
+    }
+
+    #[test]
+    fn claude_uses_the_configured_home_and_rejects_a_stale_response_revision() {
+        let id = "688aaf8b-c831-4d61-9adc-51fbc6dc6b46";
+        let home = std::env::temp_dir().join(format!(
+            "tarmac-claude-markdown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let agent = AgentKind::Claude;
+        assert!(!is_response_ready(&home, id, agent).unwrap());
+        assert!(read_last_response(&home, id, agent, None).is_err());
+        let directory = home.join("projects").join("C--dev-test");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("{id}.jsonl"));
+        let text = "# Original\n\n```rs\n  code();\n```\n";
+        std::fs::write(&path, transcript(&claude_completed("first", text))).unwrap();
+        let status = response_status(&home, &id.to_uppercase(), agent).unwrap();
+        assert!(status.ready);
+        assert_eq!(
+            read_last_response(&home, id, agent, status.revision.as_deref()).unwrap(),
+            text
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            assert!(is_response_ready(&home, id, agent)
+                .unwrap_err()
+                .contains("Could not open"));
+            assert!(
+                read_last_response(&home, id, agent, status.revision.as_deref())
+                    .unwrap_err()
+                    .contains("Could not open")
+            );
+            drop(locked);
+        }
+        let mut events = claude_completed("second", "A different completed response");
+        std::fs::write(&path, transcript(&events)).unwrap();
+        assert!(is_response_ready(&home, id, agent).unwrap());
+        assert_eq!(
+            read_last_response(&home, id, agent, status.revision.as_deref()).unwrap_err(),
+            RESPONSE_CHANGED
+        );
+        events.push(json!({"type":"user","message":{"content":"Newest question"}}));
+        std::fs::write(&path, transcript(&events)).unwrap();
+        assert!(!is_response_ready(&home, id, agent).unwrap());
+        assert_eq!(
+            read_last_response(&home, id, agent, None).unwrap_err(),
+            IN_PROGRESS
+        );
+        std::fs::write(&path, "invalid JSON\n").unwrap();
+        assert!(is_response_ready(&home, id, agent)
+            .unwrap_err()
+            .contains("invalid JSON"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_response_ready(&home, id, agent).unwrap());
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("projects"), "not a directory").unwrap();
+        assert!(is_response_ready(&home, id, agent)
+            .unwrap_err()
+            .contains("search Claude"));
         std::fs::remove_dir_all(&home).unwrap();
     }
 }
