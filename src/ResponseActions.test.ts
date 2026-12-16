@@ -95,13 +95,19 @@ describe("response action strip", () => {
     expect(container.querySelector("button")?.disabled).toBe(false);
     expect(container.textContent).toContain("Copilot");
     expect(container.textContent).toContain("Response ready");
-    expect(container.querySelector("button")?.textContent).toBe(
+    expect(container.querySelector("button > span")?.textContent).toBe(
       "Copy response as Markdown",
+    );
+    expect(container.querySelector("button > kbd")?.textContent).toBe(
+      "Ctrl+Shift+M",
     );
     available = false;
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect(container.firstElementChild).toBe(strip);
     expect(container.querySelector("button")?.disabled).toBe(true);
+    expect(container.querySelector("button > kbd")?.textContent).toBe(
+      "Ctrl+Shift+M",
+    );
     expect(container.textContent).toContain("No completed response");
   });
 
@@ -159,10 +165,15 @@ describe("response action strip", () => {
       agent: "agency",
     });
     expect(writeText).toHaveBeenCalledExactlyOnceWith(markdown);
-    expect(container.querySelector("button")?.textContent).toBe("Copied");
+    expect(container.querySelector("button > span")?.textContent).toBe(
+      "Copied",
+    );
+    expect(container.querySelector("button > kbd")?.textContent).toBe(
+      "Ctrl+Shift+M",
+    );
     expect(container.firstElementChild).toBe(strip);
     await act(async () => vi.advanceTimersByTimeAsync(2000));
-    expect(container.querySelector("button")?.textContent).toBe(
+    expect(container.querySelector("button > span")?.textContent).toBe(
       "Copy response as Markdown",
     );
   });
@@ -186,7 +197,9 @@ describe("response action strip", () => {
       agent: "agency",
     });
     expect(writeText).toHaveBeenCalledExactlyOnceWith(markdown);
-    expect(container.querySelector("button")?.textContent).toBe("Copied");
+    expect(container.querySelector("button > span")?.textContent).toBe(
+      "Copied",
+    );
     expect(container.querySelector("button")?.title).toContain("Ctrl+Shift+M");
     expect(
       container.querySelector("button")?.getAttribute("aria-keyshortcuts"),
@@ -337,7 +350,9 @@ describe("response action strip", () => {
       ).toHaveLength(2);
       await act(async () => resolveNew("new response"));
       expect(writeText).toHaveBeenCalledExactlyOnceWith("new response");
-      expect(container.querySelector("button")?.textContent).toBe("Copied");
+      expect(container.querySelector("button > span")?.textContent).toBe(
+        "Copied",
+      );
     },
   );
 
@@ -376,11 +391,15 @@ describe("response action strip", () => {
     expect(onError).toHaveBeenLastCalledWith(
       "Could not copy Markdown: Error: Permission denied",
     );
-    expect(container.querySelector("button")?.textContent).not.toBe("Copied");
+    expect(container.querySelector("button > span")?.textContent).not.toBe(
+      "Copied",
+    );
     await act(async () => {
       shortcut();
     });
-    expect(container.querySelector("button")?.textContent).toBe("Copied");
+    expect(container.querySelector("button > span")?.textContent).toBe(
+      "Copied",
+    );
   });
 
   it("does not copy an old response if a new turn starts during the request", async () => {
@@ -433,7 +452,7 @@ describe("response action strip", () => {
     expect(onError).toHaveBeenLastCalledWith(
       "Could not copy Markdown: Error: Permission denied",
     );
-    expect(container.querySelector("button")?.textContent).toBe(
+    expect(container.querySelector("button > span")?.textContent).toBe(
       "Copy response as Markdown",
     );
   });

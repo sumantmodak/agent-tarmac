@@ -169,6 +169,7 @@ export default function ResponseActions({ session, onError }: Props) {
               ? "Copying…"
               : "Copy response as Markdown"}
         </span>
+        <kbd>Ctrl+Shift+M</kbd>
       </button>
     </div>
   );
