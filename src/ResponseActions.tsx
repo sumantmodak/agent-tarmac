@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Check, Copy } from "lucide-react";
 import type { Session } from "./types";
@@ -13,7 +13,7 @@ export default function ResponseActions({ session, onError }: Props) {
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<"idle" | "copying" | "copied">("idle");
   const generation = useRef(0);
-  const copying = useRef(false);
+  const copying = useRef<number | null>(null);
   const agent = sessionAgent(session);
   const supported = agent === "copilot" || agent === "agency";
   const working =
@@ -83,10 +83,10 @@ export default function ResponseActions({ session, onError }: Props) {
           ? "Response ready"
           : "No completed response";
 
-  const copy = async () => {
-    if (!canCopy || copying.current) return;
+  const copy = useCallback(async () => {
+    if (!canCopy || copying.current === generation.current) return;
     const request = generation.current;
-    copying.current = true;
+    copying.current = request;
     setStatus("copying");
     onError("");
     try {
@@ -104,14 +104,14 @@ export default function ResponseActions({ session, onError }: Props) {
       setStatus("idle");
       onError(`Could not copy Markdown: ${String(error)}`);
     } finally {
-      copying.current = false;
+      if (copying.current === request) copying.current = null;
     }
-  };
+  }, [canCopy, session.id, agent, onError]);
 
   useEffect(() => {
+    if (!canCopy) return;
     const shortcut = (event: KeyboardEvent) => {
       if (
-        !canCopy ||
         event.defaultPrevented ||
         !event.ctrlKey ||
         !event.shiftKey ||
@@ -128,7 +128,7 @@ export default function ResponseActions({ session, onError }: Props) {
     // Capture before xterm can consume or forward the keystroke.
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  });
+  }, [canCopy, copy]);
 
   if (!desktop) return null;
 

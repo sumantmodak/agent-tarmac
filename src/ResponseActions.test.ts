@@ -290,6 +290,57 @@ describe("response action strip", () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith(markdown);
   });
 
+  it.each(["new turn", "availability refresh"])(
+    "allows a fresh copy after %s before the stale request finishes",
+    async (transition) => {
+      await render();
+      let resolveOld!: (text: string) => void;
+      vi.mocked(invoke).mockReturnValueOnce(
+        new Promise<string>((done) => {
+          resolveOld = done;
+        }),
+      );
+      await act(async () => {
+        shortcut();
+      });
+      if (transition === "new turn") {
+        await render({ activity: "working" });
+        await render();
+      } else {
+        available = false;
+        await act(async () => vi.advanceTimersByTimeAsync(1500));
+        available = true;
+        await act(async () => vi.advanceTimersByTimeAsync(1500));
+      }
+      expect(container.querySelector("button")?.disabled).toBe(false);
+      let resolveNew!: (text: string) => void;
+      vi.mocked(invoke).mockReturnValueOnce(
+        new Promise<string>((done) => {
+          resolveNew = done;
+        }),
+      );
+      await act(async () => container.querySelector("button")!.click());
+      expect(
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(([cmd]) => cmd === "get_session_markdown"),
+      ).toHaveLength(2);
+      await act(async () => resolveOld("stale response"));
+      expect(writeText).not.toHaveBeenCalled();
+      await act(async () => {
+        shortcut();
+      });
+      expect(
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(([cmd]) => cmd === "get_session_markdown"),
+      ).toHaveLength(2);
+      await act(async () => resolveNew("new response"));
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("new response");
+      expect(container.querySelector("button")?.textContent).toBe("Copied");
+    },
+  );
+
   it.each(["working", "unavailable", "unmounted"])(
     "discards a pending shortcut copy after becoming %s",
     async (state) => {
