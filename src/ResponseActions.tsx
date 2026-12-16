@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Check, Copy } from "lucide-react";
 import type { Session } from "./types";
@@ -13,6 +13,7 @@ export default function ResponseActions({ session, onError }: Props) {
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<"idle" | "copying" | "copied">("idle");
   const generation = useRef(0);
+  const copying = useRef<number | null>(null);
   const agent = sessionAgent(session);
   const supported = agent === "copilot" || agent === "agency";
   const working =
@@ -71,9 +72,7 @@ export default function ResponseActions({ session, onError }: Props) {
     return () => window.clearTimeout(timer);
   }, [status]);
 
-  if (!desktop) return null;
-
-  const canCopy = supported && !working && ready;
+  const canCopy = desktop && supported && !working && ready;
   const responseLabel = !supported
     ? "Response copying unavailable"
     : session.activity === "working"
@@ -84,9 +83,10 @@ export default function ResponseActions({ session, onError }: Props) {
           ? "Response ready"
           : "No completed response";
 
-  const copy = async () => {
-    if (!canCopy || status === "copying") return;
+  const copy = useCallback(async () => {
+    if (!canCopy || copying.current === generation.current) return;
     const request = generation.current;
+    copying.current = request;
     setStatus("copying");
     onError("");
     try {
@@ -103,8 +103,34 @@ export default function ResponseActions({ session, onError }: Props) {
       if (request !== generation.current) return;
       setStatus("idle");
       onError(`Could not copy Markdown: ${String(error)}`);
+    } finally {
+      if (copying.current === request) copying.current = null;
     }
-  };
+  }, [canCopy, session.id, agent, onError]);
+
+  useEffect(() => {
+    if (!canCopy) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        !event.ctrlKey ||
+        !event.shiftKey ||
+        event.altKey ||
+        event.metaKey ||
+        event.isComposing ||
+        event.key.toLowerCase() !== "m"
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) void copy();
+    };
+    // Capture before xterm can consume or forward the keystroke.
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, [canCopy, copy]);
+
+  if (!desktop) return null;
 
   return (
     <div
@@ -126,7 +152,12 @@ export default function ResponseActions({ session, onError }: Props) {
         type="button"
         className={`terminal-response-copy${status === "copied" ? " copied" : ""}`}
         aria-label="Copy response as Markdown"
-        title={canCopy ? "Copy latest response as Markdown" : responseLabel}
+        aria-keyshortcuts="Control+Shift+M"
+        title={
+          canCopy
+            ? "Copy latest response as Markdown (Ctrl+Shift+M)"
+            : responseLabel
+        }
         disabled={!canCopy || status === "copying"}
         onClick={() => void copy()}
       >

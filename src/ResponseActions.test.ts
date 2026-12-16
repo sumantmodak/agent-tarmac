@@ -39,6 +39,22 @@ describe("response action strip", () => {
     });
   }
 
+  function shortcut(
+    target: EventTarget = window,
+    changes: KeyboardEventInit = {},
+  ) {
+    const event = new KeyboardEvent("keydown", {
+      key: "M",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...changes,
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.resetAllMocks();
@@ -149,6 +165,222 @@ describe("response action strip", () => {
     expect(container.querySelector("button")?.textContent).toBe(
       "Copy response as Markdown",
     );
+  });
+
+  it("captures the shortcut before a focused terminal can consume or forward it", async () => {
+    await render({ agent: "agency" });
+    const terminal = document.createElement("textarea");
+    container.append(terminal);
+    const terminalKey = vi.fn((event: Event) => event.stopPropagation());
+    terminal.addEventListener("keydown", terminalKey);
+    terminal.focus();
+    let event!: KeyboardEvent;
+    await act(async () => {
+      event = shortcut(terminal);
+    });
+    expect(document.activeElement).toBe(terminal);
+    expect(event.defaultPrevented).toBe(true);
+    expect(terminalKey).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("get_session_markdown", {
+      id: session.id,
+      agent: "agency",
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(markdown);
+    expect(container.querySelector("button")?.textContent).toBe("Copied");
+    expect(container.querySelector("button")?.title).toContain("Ctrl+Shift+M");
+    expect(
+      container.querySelector("button")?.getAttribute("aria-keyshortcuts"),
+    ).toBe("Control+Shift+M");
+  });
+
+  it.each<Partial<Session>>([
+    { activity: "working" },
+    { activity: "waiting" },
+    { agent: "claude" },
+    { agent: "terminal" },
+  ])("passes through the shortcut when unavailable: %j", async (changes) => {
+    await render(changes);
+    expect(shortcut().defaultPrevented).toBe(false);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "get_session_markdown",
+      expect.anything(),
+    );
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("passes through the shortcut without a response or desktop runtime", async () => {
+    available = false;
+    await render();
+    expect(shortcut().defaultPrevented).toBe(false);
+    vi.mocked(isTauri).mockReturnValue(false);
+    await render();
+    expect(shortcut().defaultPrevented).toBe(false);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it.each<KeyboardEventInit>([
+    { key: "c", shiftKey: false },
+    { key: "C" },
+    { key: "t" },
+    { key: "b" },
+    { key: "r" },
+    { key: "d" },
+    { key: "Tab" },
+    { ctrlKey: false },
+    { shiftKey: false },
+    { altKey: true },
+    { metaKey: true },
+    { isComposing: true },
+  ])("leaves other keys and modifiers unchanged: %j", async (changes) => {
+    await render();
+    expect(shortcut(window, changes).defaultPrevented).toBe(false);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("shares the in-flight guard between button, rapid keydowns, and key repeats", async () => {
+    await render();
+    let resolve!: (text: string) => void;
+    vi.mocked(invoke)
+      .mockClear()
+      .mockReturnValueOnce(
+        new Promise<string>((done) => {
+          resolve = done;
+        }),
+      );
+    await act(async () => {
+      shortcut();
+      shortcut();
+      shortcut(window, { repeat: true });
+      container.querySelector("button")!.click();
+    });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("get_session_markdown", {
+      id: session.id,
+      agent: "copilot",
+    });
+    await act(async () => resolve(markdown));
+    await act(async () => {
+      shortcut(window, { repeat: true });
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("targets only the selected session and discards its predecessor's pending copy", async () => {
+    await render();
+    let resolve!: (text: string) => void;
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise<string>((done) => {
+        resolve = done;
+      }),
+    );
+    await act(async () => {
+      shortcut();
+    });
+    const id = "f981c394-9ddb-4efb-810a-61575b63e185";
+    await render({ id, agent: "agency" });
+    await act(async () => resolve("old response"));
+    expect(writeText).not.toHaveBeenCalled();
+    await act(async () => {
+      shortcut();
+    });
+    expect(invoke).toHaveBeenLastCalledWith("get_session_markdown", {
+      id,
+      agent: "agency",
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(markdown);
+  });
+
+  it.each(["new turn", "availability refresh"])(
+    "allows a fresh copy after %s before the stale request finishes",
+    async (transition) => {
+      await render();
+      let resolveOld!: (text: string) => void;
+      vi.mocked(invoke).mockReturnValueOnce(
+        new Promise<string>((done) => {
+          resolveOld = done;
+        }),
+      );
+      await act(async () => {
+        shortcut();
+      });
+      if (transition === "new turn") {
+        await render({ activity: "working" });
+        await render();
+      } else {
+        available = false;
+        await act(async () => vi.advanceTimersByTimeAsync(1500));
+        available = true;
+        await act(async () => vi.advanceTimersByTimeAsync(1500));
+      }
+      expect(container.querySelector("button")?.disabled).toBe(false);
+      let resolveNew!: (text: string) => void;
+      vi.mocked(invoke).mockReturnValueOnce(
+        new Promise<string>((done) => {
+          resolveNew = done;
+        }),
+      );
+      await act(async () => container.querySelector("button")!.click());
+      expect(
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(([cmd]) => cmd === "get_session_markdown"),
+      ).toHaveLength(2);
+      await act(async () => resolveOld("stale response"));
+      expect(writeText).not.toHaveBeenCalled();
+      await act(async () => {
+        shortcut();
+      });
+      expect(
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(([cmd]) => cmd === "get_session_markdown"),
+      ).toHaveLength(2);
+      await act(async () => resolveNew("new response"));
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("new response");
+      expect(container.querySelector("button")?.textContent).toBe("Copied");
+    },
+  );
+
+  it.each(["working", "unavailable", "unmounted"])(
+    "discards a pending shortcut copy after becoming %s",
+    async (state) => {
+      await render();
+      let resolve!: (text: string) => void;
+      vi.mocked(invoke).mockReturnValueOnce(
+        new Promise<string>((done) => {
+          resolve = done;
+        }),
+      );
+      await act(async () => {
+        shortcut();
+      });
+      if (state === "working") await render({ activity: "working" });
+      else if (state === "unavailable") {
+        available = false;
+        await act(async () => vi.advanceTimersByTimeAsync(1500));
+      } else {
+        await act(async () => root.render(null));
+      }
+      await act(async () => resolve(markdown));
+      expect(writeText).not.toHaveBeenCalled();
+      expect(shortcut().defaultPrevented).toBe(false);
+    },
+  );
+
+  it("uses the same clipboard error reporting and allows a shortcut retry", async () => {
+    await render();
+    writeText.mockRejectedValueOnce(new Error("Permission denied"));
+    await act(async () => {
+      shortcut();
+    });
+    expect(onError).toHaveBeenLastCalledWith(
+      "Could not copy Markdown: Error: Permission denied",
+    );
+    expect(container.querySelector("button")?.textContent).not.toBe("Copied");
+    await act(async () => {
+      shortcut();
+    });
+    expect(container.querySelector("button")?.textContent).toBe("Copied");
   });
 
   it("does not copy an old response if a new turn starts during the request", async () => {

@@ -59,7 +59,7 @@ Click **+** beside any repository tree root or in the horizontal tab strip to la
 - **Pinned Sessions:** Right-click → **Pin session** to anchor long-lived sessions at the top/left of their repository with close protection and a clean visual divider.
 - **Resizable & Auto-Hide Sidebar:** Drag the sidebar border (`200px`–`520px`, double-click to reset) or press **`Ctrl+Shift+B`** to collapse it into an edge-hover overlay drawer.
 - **Persistent Right-Click Rename:** Right-click any tab → **Rename** to update both AgentTarmac and Copilot's `workspace.yaml` (`user_named: true`) without losing sync.
-- **Copy Response as Markdown:** A persistent action strip above the terminal shows the active agent and **Copy response as Markdown**, keeping the terminal layout steady between turns. Copying is enabled only for a completed Copilot or Agency response and disabled while the agent is working or waiting for input. Copying reads the original local transcript, preserving headings, links, tables, code fences, and whitespace while excluding commentary, tool output, and reasoning. Missing, incomplete, or unreadable responses never replace your clipboard. Claude and plain terminal sessions show the strip with copying disabled; normal terminal copy/paste is unchanged.
+- **Copy Response as Markdown:** A persistent action strip above the terminal shows the active agent and **Copy response as Markdown**, keeping the terminal layout steady between turns. Click the button or press **Ctrl+Shift+M**, including while the terminal has focus, to copy the active session's latest completed response. Copying is enabled only for a completed Copilot or Agency response and disabled while the agent is working or waiting for input. Copying reads the original local transcript, preserving headings, links, tables, code fences, and whitespace while excluding commentary, tool output, and reasoning. Missing, incomplete, or unreadable responses never replace your clipboard. Claude and plain terminal sessions show the strip with copying disabled; when copying is unavailable, the shortcut passes through to the terminal. Normal terminal copy/paste is unchanged.
 - **Themes, Fonts & Native Startup:** Light and dark themes synced to the native Windows titlebar and splash screen (launching maximized with zero black flash), plus an in-app UI font switcher (**Cascadia Mono** default, **Mona Sans**, **Segoe UI**, **Bahnschrift**, and **Sitka**).
 
 ### Auto-Discover Session Picker (`Ctrl+Shift+R`)
@@ -89,13 +89,14 @@ Toggle the current review pane with **Ctrl+Shift+D**, also shown on the toolbar 
 
 ## Keyboard Shortcuts
 
-| Shortcut         | Action                                                    |
-| ---------------- | --------------------------------------------------------- |
-| `Ctrl+Shift+T`   | New default (`Terminal`) session in the active repository |
-| `Ctrl+Shift+R`   | Open the Auto-Discover **Resume session** picker          |
-| `Ctrl+Shift+B`   | Toggle left sidebar **Auto-hide / Pin**                   |
-| `Ctrl+Tab`       | Next session in the active repository                     |
-| `Ctrl+Shift+Tab` | Previous session in the active repository                 |
+| Shortcut         | Action                                                          |
+| ---------------- | --------------------------------------------------------------- |
+| `Ctrl+Shift+T`   | New default (`Terminal`) session in the active repository       |
+| `Ctrl+Shift+R`   | Open the Auto-Discover **Resume session** picker                |
+| `Ctrl+Shift+B`   | Toggle left sidebar **Auto-hide / Pin**                         |
+| `Ctrl+Shift+M`   | Copy the active session's latest completed response as Markdown |
+| `Ctrl+Tab`       | Next session in the active repository                           |
+| `Ctrl+Shift+Tab` | Previous session in the active repository                       |
 
 ## Architecture
 
