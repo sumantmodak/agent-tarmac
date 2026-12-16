@@ -15,6 +15,7 @@ describe("response action strip", () => {
   let container: HTMLDivElement;
   let root: Root;
   let available: boolean;
+  let transcriptRevision: string | null;
   const markdown = "# Answer\n\n```ts\n  code();\n```\n";
   const onError = vi.fn();
   const writeText = vi.fn();
@@ -31,7 +32,6 @@ describe("response action strip", () => {
     await act(async () => {
       root.render(
         createElement(ResponseActions, {
-          key: `${current.id}:${current.agent}`,
           session: current,
           onError,
         }),
@@ -63,8 +63,11 @@ describe("response action strip", () => {
     vi.mocked(isTauri).mockReturnValue(true);
     writeText.mockResolvedValue(undefined);
     available = true;
+    transcriptRevision = "revision-1";
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "is_session_response_ready") return available;
+      if (command === "get_claude_response_status")
+        return { ready: available, revision: transcriptRevision };
       if (command === "get_session_markdown") return markdown;
       throw new Error(`Unexpected command: ${command}`);
     });
@@ -136,7 +139,7 @@ describe("response action strip", () => {
     },
   );
 
-  it.each<AgentKind>(["terminal", "claude"])(
+  it.each<AgentKind>(["terminal"])(
     "keeps the strip visible without querying unsupported %s sessions",
     async (agent) => {
       await render({ agent });
@@ -156,27 +159,31 @@ describe("response action strip", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("copies the original Markdown and shows confirmation without moving the strip", async () => {
-    await render({ agent: "agency" });
-    const strip = container.firstElementChild;
-    await act(async () => container.querySelector("button")!.click());
-    expect(invoke).toHaveBeenCalledWith("get_session_markdown", {
-      id: session.id,
-      agent: "agency",
-    });
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(markdown);
-    expect(container.querySelector("button > span")?.textContent).toBe(
-      "Copied",
-    );
-    expect(container.querySelector("button > kbd")?.textContent).toBe(
-      "Ctrl+Shift+M",
-    );
-    expect(container.firstElementChild).toBe(strip);
-    await act(async () => vi.advanceTimersByTimeAsync(2000));
-    expect(container.querySelector("button > span")?.textContent).toBe(
-      "Copy response as Markdown",
-    );
-  });
+  it.each<AgentKind>(["copilot", "agency", "claude"])(
+    "copies original %s Markdown and shows confirmation without moving the strip",
+    async (agent) => {
+      await render({ agent });
+      const strip = container.firstElementChild;
+      await act(async () => container.querySelector("button")!.click());
+      expect(invoke).toHaveBeenCalledWith("get_session_markdown", {
+        id: session.id,
+        agent,
+        ...(agent === "claude" ? { expectedRevision: "revision-1" } : {}),
+      });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(markdown);
+      expect(container.querySelector("button > span")?.textContent).toBe(
+        "Copied",
+      );
+      expect(container.querySelector("button > kbd")?.textContent).toBe(
+        "Ctrl+Shift+M",
+      );
+      expect(container.firstElementChild).toBe(strip);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(container.querySelector("button > span")?.textContent).toBe(
+        "Copy response as Markdown",
+      );
+    },
+  );
 
   it("captures the shortcut before a focused terminal can consume or forward it", async () => {
     await render({ agent: "agency" });
@@ -209,7 +216,6 @@ describe("response action strip", () => {
   it.each<Partial<Session>>([
     { activity: "working" },
     { activity: "waiting" },
-    { agent: "claude" },
     { agent: "terminal" },
   ])("passes through the shortcut when unavailable: %j", async (changes) => {
     await render(changes);
@@ -455,5 +461,159 @@ describe("response action strip", () => {
     expect(container.querySelector("button > span")?.textContent).toBe(
       "Copy response as Markdown",
     );
+  });
+
+  it.each<AgentActivity>(["working", "waiting"])(
+    "keeps Claude actions visible but disabled while %s",
+    async (activity) => {
+      await render({ agent: "claude" });
+      const strip = container.firstElementChild;
+      await render({ agent: "claude", activity });
+      expect(container.firstElementChild).toBe(strip);
+      expect(container.querySelector("button")?.disabled).toBe(true);
+      vi.mocked(invoke).mockClear();
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      expect(invoke).not.toHaveBeenCalled();
+      expect(shortcut().defaultPrevented).toBe(false);
+    },
+  );
+
+  it.each([
+    "session switch",
+    "working",
+    "waiting",
+    "turn count",
+    "transcript size",
+    "timestamp",
+    "unavailable",
+    "revision",
+    "unmounted",
+  ])("discards a pending Claude copy after %s", async (transition) => {
+    await render({ agent: "claude" });
+    let resolve!: (text: string) => void;
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise<string>((done) => {
+        resolve = done;
+      }),
+    );
+    await act(async () => {
+      shortcut();
+    });
+    if (transition === "session switch")
+      await render({ id: "another-session", agent: "claude" });
+    else if (transition === "working" || transition === "waiting")
+      await render({ agent: "claude", activity: transition });
+    else if (transition === "turn count")
+      await render({ agent: "claude", turnCount: 2 });
+    else if (transition === "transcript size")
+      await render({ agent: "claude", sizeBytes: 1234 });
+    else if (transition === "timestamp")
+      await render({ agent: "claude", updatedAt: "2026-12-17T00:00:00Z" });
+    else if (transition === "unmounted")
+      await act(async () => root.render(null));
+    else {
+      if (transition === "unavailable") available = false;
+      else transcriptRevision = "revision-2";
+      await act(async () => vi.advanceTimersByTimeAsync(1500));
+    }
+    await act(async () => resolve("stale answer"));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("Copied");
+  });
+
+  it("ignores old Claude readiness after metadata changes without an activity transition", async () => {
+    let resolve!: (value: { ready: boolean; revision: string }) => void;
+    vi.mocked(invoke).mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    await render({ agent: "claude", turnCount: 1 });
+    available = false;
+    await render({ agent: "claude", turnCount: 2 });
+    await act(async () => resolve({ ready: true, revision: "old" }));
+    expect(container.querySelector("button")?.disabled).toBe(true);
+  });
+
+  it("does not enable Claude copying without a completed snapshot revision", async () => {
+    transcriptRevision = null;
+    await render({ agent: "claude" });
+    expect(container.querySelector("button")?.disabled).toBe(true);
+    expect(shortcut().defaultPrevented).toBe(false);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it.each(["new turn", "new completed response"])(
+    "revalidates Claude before writing the clipboard after a %s",
+    async (transition) => {
+      await render({ agent: "claude" });
+      vi.mocked(invoke)
+        .mockResolvedValueOnce(markdown)
+        .mockResolvedValueOnce({
+          ready: transition === "new completed response",
+          revision: "revision-2",
+        });
+      await act(async () => container.querySelector("button")!.click());
+      expect(writeText).not.toHaveBeenCalled();
+      expect(container.querySelector("button")?.disabled).toBe(true);
+      expect(onError).toHaveBeenLastCalledWith(
+        "Could not copy Markdown: Error: The session transcript changed. Wait for the latest response and try again.",
+      );
+    },
+  );
+
+  it("discards a Claude revalidation result after switching sessions", async () => {
+    await render({ agent: "claude" });
+    let resolve!: (value: { ready: boolean; revision: string }) => void;
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(markdown)
+      .mockReturnValueOnce(
+        new Promise((done) => {
+          resolve = done;
+        }),
+      );
+    await act(async () => container.querySelector("button")!.click());
+    await render({ agent: "claude", id: "another-session" });
+    await act(async () => resolve({ ready: true, revision: "revision-1" }));
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("reports Claude transcript, blank-response, and clipboard failures without claiming success", async () => {
+    await render({ agent: "claude" });
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("Transcript changed"));
+    await act(async () => container.querySelector("button")!.click());
+    expect(onError).toHaveBeenLastCalledWith(
+      "Could not copy Markdown: Error: Transcript changed",
+    );
+    expect(writeText).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockResolvedValueOnce(" \r\n\t");
+    await act(async () => container.querySelector("button")!.click());
+    expect(onError).toHaveBeenLastCalledWith(
+      "Could not copy Markdown: Error: No completed assistant response is available.",
+    );
+    expect(writeText).not.toHaveBeenCalled();
+    writeText.mockRejectedValueOnce(new Error("Permission denied"));
+    await act(async () => {
+      shortcut();
+    });
+    expect(onError).toHaveBeenLastCalledWith(
+      "Could not copy Markdown: Error: Permission denied",
+    );
+    expect(container.textContent).not.toContain("Copied");
+  });
+
+  it("surfaces Claude availability failures once and recovers after the transcript is readable", async () => {
+    vi.mocked(invoke).mockRejectedValue(
+      new Error("Cannot read Claude transcript"),
+    );
+    await render({ agent: "claude" });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      "Could not check response availability: Error: Cannot read Claude transcript",
+    );
+    expect(container.querySelector("button")?.disabled).toBe(true);
+    vi.mocked(invoke).mockResolvedValue({ ready: true, revision: "recovered" });
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(container.querySelector("button")?.disabled).toBe(false);
   });
 });
