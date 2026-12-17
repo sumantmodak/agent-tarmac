@@ -2,6 +2,7 @@
 import { act, createElement, useEffect, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type TerminalPane from "./TerminalPane";
@@ -172,7 +173,7 @@ describe("manual unread reminders", () => {
       if (command === "open_repository")
         return (args as { path: string }).path === repo.path ? repo : otherRepo;
       if (command === "get_session_names") return metadata;
-      if (command === "set_app_theme") return;
+      if (command === "set_app_theme" || command === "close_session") return;
       throw new Error(`Unexpected command ${command}`);
     });
     host = document.createElement("div");
@@ -395,6 +396,45 @@ describe("manual unread reminders", () => {
     await button("Rename");
     expect(document.activeElement).toBe(element("#rename-input"));
     expect(saved().selectedSessionId).toBe(first.id);
+  });
+
+  it("restores the original focus after opening consecutive session context menus", async () => {
+    await render();
+    await menu("sidebar", first.id, true);
+    await menu("horizontal", second.id);
+    expect(element(".context-menu").getAttribute("aria-label")).toBe(
+      "Actions for Second",
+    );
+    await key(document.activeElement!, "Escape");
+    expect(document.activeElement).toBe(
+      element('[data-session-id="one"] .sidebar-session'),
+    );
+    expect(saved().selectedSessionId).toBe(first.id);
+    expect(lifecycle.start).toHaveBeenCalledExactlyOnceWith(first.id);
+  });
+
+  it("clears the visible fallback session on repository revisit after closing its remembered session", async () => {
+    vi.mocked(confirm).mockResolvedValue(true);
+    await render();
+    await menu("sidebar", first.id);
+    await button("Close session");
+    expect(saved().sessions.some((session) => session.id === first.id)).toBe(
+      false,
+    );
+    await act(async () =>
+      host.querySelectorAll<HTMLButtonElement>(".repository-select")[1].click(),
+    );
+    expect(unread(second.id)).toBe(true);
+    await click(".repository-select");
+    expect(saved().selectedSessionId).toBe(second.id);
+    expect(unread(second.id)).toBe(false);
+    expect(
+      element(
+        '.horizontal-tab-trigger[aria-label="Second, read"]',
+      ).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(lifecycle.start).toHaveBeenCalledExactlyOnceWith(first.id);
+    expect(invoke).toHaveBeenCalledWith("close_session", { id: first.id });
   });
 
   it("uses focused read transitions across repository selection without starting dormant processes", async () => {

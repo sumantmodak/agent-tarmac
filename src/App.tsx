@@ -511,10 +511,12 @@ export default function App() {
 
   const handleContextMenuSession = useCallback(
     (session: Session, x: number, y: number) => {
-      contextMenuOrigin.current =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
+      if (!contextMenuRef.current?.contains(document.activeElement)) {
+        contextMenuOrigin.current =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+      }
       setHoveredSession(null);
       setContextMenu({ session, x, y });
     },
@@ -1083,6 +1085,12 @@ export default function App() {
               : previous.selectedSessionId,
         };
       });
+      setActiveSessions((previous) => {
+        if (previous[session.repository] !== session.id) return previous;
+        const next = { ...previous };
+        delete next[session.repository];
+        return next;
+      });
     } catch (e) {
       setError(String(e));
     }
@@ -1293,7 +1301,11 @@ export default function App() {
           onResumeSession={() => setResumeOpen(true)}
           onSelectRepository={(repo) => {
             const repoSessionId =
-              activeSessions[repo.path] ??
+              workspace.sessions.find(
+                (session) =>
+                  session.repository === repo.path &&
+                  session.id === activeSessions[repo.path],
+              )?.id ??
               workspace.sessions.find((s) => s.repository === repo.path)?.id ??
               null;
             const markRead =

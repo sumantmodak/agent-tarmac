@@ -1117,7 +1117,8 @@ body.dragging-session * {
   border-bottom: 1px solid var(--border);
 }
 
-.sidebar-reveal-button {
+.sidebar-reveal-button,
+.horizontal-tabs-bar .session-filter {
   align-self: center;
   margin-bottom: 5px;
 }
