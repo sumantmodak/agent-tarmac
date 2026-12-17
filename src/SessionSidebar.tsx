@@ -39,10 +39,14 @@ import {
   UI_FONTS,
 } from "./workspace";
 import { hasWorktreeReview, type ReviewCounts } from "./review";
+import SessionFilter from "./SessionFilter";
 
 interface Props {
   repositories: Repository[];
   sessions: Session[];
+  unreadOnly: boolean;
+  onChangeUnreadOnly: (unreadOnly: boolean) => void;
+  onMarkRepositoryRead: (repo: Repository) => void;
   statuses: Record<string, SessionStatus>;
   attentions: Record<string, AttentionState>;
   waitingCount: number;
@@ -158,7 +162,7 @@ export default function SessionSidebar(props: Props) {
     session: Session,
     event: React.PointerEvent<HTMLDivElement>,
   ) => {
-    if (event.button !== 0 || needle) return;
+    if (event.button !== 0 || needle || props.unreadOnly) return;
     if (
       (event.target as HTMLElement).closest(
         ".sidebar-session-close, .session-change-count",
@@ -436,6 +440,17 @@ export default function SessionSidebar(props: Props) {
         />
       </label>
 
+      <SessionFilter
+        unreadOnly={props.unreadOnly}
+        onChange={props.onChangeUnreadOnly}
+      />
+      {props.unreadOnly &&
+        !props.sessions.some((session) => session.unread) && (
+          <p className="unread-empty" role="status">
+            No unread sessions. Choose All sessions to see every session.
+          </p>
+        )}
+
       <div className="sidebar-heading">
         <button
           type="button"
@@ -501,6 +516,9 @@ export default function SessionSidebar(props: Props) {
       {(!sessionsCollapsed || Boolean(needle)) && (
         <nav className="sidebar-nav" aria-label="Repositories and sessions">
           {filtered.map((repo) => {
+            const unreadCount = props.sessions.filter(
+              (session) => session.repository === repo.path && session.unread,
+            ).length;
             const matchesRepository =
               !needle ||
               repo.name.toLowerCase().includes(needle) ||
@@ -508,6 +526,7 @@ export default function SessionSidebar(props: Props) {
             const sessions = props.sessions.filter(
               (session) =>
                 session.repository === repo.path &&
+                (!props.unreadOnly || session.unread) &&
                 (matchesRepository ||
                   session.name.toLowerCase().includes(needle) ||
                   session.id.toLowerCase().includes(needle) ||
@@ -543,6 +562,17 @@ export default function SessionSidebar(props: Props) {
                       <ChevronDown size={13} />
                     )}
                   </button>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      className="repository-unread-count"
+                      aria-label={`Mark repository as read: ${repo.name} (${unreadCount} unread)`}
+                      title={`${unreadCount} unread. Mark repository as read`}
+                      onClick={() => props.onMarkRepositoryRead(repo)}
+                    >
+                      {unreadCount}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="repository-select"
@@ -693,7 +723,27 @@ export default function SessionSidebar(props: Props) {
                             type="button"
                             role="tab"
                             aria-selected={selected}
+                            aria-label={`${session.name}, ${session.unread ? "unread" : "read"}`}
+                            aria-description={`${agentShortLabel(agent)}, ${primaryStatus}`}
+                            aria-haspopup="menu"
+                            aria-keyshortcuts="Shift+F10"
                             className="sidebar-session"
+                            onKeyDown={(event) => {
+                              if (
+                                event.key === "ContextMenu" ||
+                                (event.shiftKey && event.key === "F10")
+                              ) {
+                                event.preventDefault();
+                                const rect =
+                                  event.currentTarget.getBoundingClientRect();
+                                props.onLeaveSession();
+                                props.onContextMenuSession(
+                                  session,
+                                  rect.left,
+                                  rect.bottom,
+                                );
+                              }
+                            }}
                             onFocus={(event) => {
                               if (dragState) return;
                               props.onHoverSession(
@@ -731,8 +781,19 @@ export default function SessionSidebar(props: Props) {
                               />
                             )}
                             <span className="sidebar-session-body">
-                              <span className="sidebar-session-title">
-                                {session.name}
+                              <span className="session-title-line">
+                                {session.unread && (
+                                  <span
+                                    className="unread-dot"
+                                    title="Unread"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span
+                                  className={`sidebar-session-title ${session.unread ? "unread" : ""}`}
+                                >
+                                  {session.name}
+                                </span>
                               </span>
                               <span className="sidebar-session-meta">
                                 <span className={`agent-badge inline ${agent}`}>

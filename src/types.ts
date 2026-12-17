@@ -44,6 +44,7 @@ export interface Session {
   name: string;
   agent?: AgentKind;
   pinned?: boolean;
+  unread?: boolean;
   preferredModel?: string;
   preferredEffort?: ReasoningEffort;
   preferredContext?: ContextTier;

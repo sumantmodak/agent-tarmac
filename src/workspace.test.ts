@@ -17,6 +17,7 @@ import {
   reorderSessionInRepository,
   repositoryKey,
   sessionAgent,
+  setSessionsUnread,
   syncSessionNames,
   togglePinSession,
 } from "./workspace";
@@ -159,6 +160,85 @@ describe("workspace restoration", () => {
       "s3",
     );
     expect(defaultSessionId(EMPTY_WORKSPACE)).toBeNull();
+  });
+
+  it("round-trips unread reminders while old, invalid and read values default to read", () => {
+    const restored = readWorkspace(
+      JSON.stringify({
+        repositories: [repo],
+        selectedRepository: repo.path,
+        selectedSessionId: "unread",
+        sessions: [
+          { id: "legacy", repository: repo.path, name: "Old session" },
+          {
+            id: "unread",
+            repository: repo.path,
+            name: "Reminder",
+            unread: true,
+            pinned: true,
+          },
+          { id: "read", repository: repo.path, name: "Read", unread: false },
+          {
+            id: "invalid",
+            repository: repo.path,
+            name: "Invalid",
+            unread: "true",
+          },
+        ],
+      }),
+    );
+    expect(restored.sessions.map((session) => Boolean(session.unread))).toEqual(
+      [false, true, false, false],
+    );
+    expect(readWorkspace(JSON.stringify(restored))).toEqual(restored);
+    expect(defaultSessionId(restored)).toBe("unread");
+    const unpinned = togglePinSession(restored.sessions, "unread");
+    const reordered = reorderSessionInRepository(
+      unpinned,
+      "unread",
+      "legacy",
+      "before",
+    );
+    expect(reordered.find((session) => session.id === "unread")?.unread).toBe(
+      true,
+    );
+    expect(
+      syncSessionNames(restored, [
+        { id: "unread", name: "New title", activity: "waiting" },
+      ]).sessions[1].unread,
+    ).toBe(true);
+  });
+
+  it("changes only reminder metadata for the exact session/repository and supports repository-wide clearing", () => {
+    const workspace = {
+      ...EMPTY_WORKSPACE,
+      sessions: [
+        {
+          id: "one",
+          repository: repo.path,
+          name: "First",
+          pinned: true,
+          activity: "waiting" as const,
+          model: "auto",
+        },
+        { id: "two", repository: repo.path, name: "Second", unread: true },
+        { id: "other", repository: "other", name: "Other", unread: true },
+      ],
+    };
+    const marked = setSessionsUnread(workspace, repo.path, true, "one");
+    expect(marked.sessions).toEqual([
+      { ...workspace.sessions[0], unread: true },
+      ...workspace.sessions.slice(1),
+    ]);
+    expect(marked.selectedRepository).toBe(workspace.selectedRepository);
+    expect(setSessionsUnread(marked, repo.path, true, "one")).toBe(marked);
+    expect(setSessionsUnread(marked, "wrong-repo", false, "one")).toBe(marked);
+    const cleared = setSessionsUnread(marked, repo.path, false);
+    expect(cleared.sessions).toEqual([
+      { ...workspace.sessions[0], unread: false },
+      { ...workspace.sessions[1], unread: false },
+      workspace.sessions[2],
+    ]);
   });
 
   it("formats compact relative timestamps and byte sizes for session hover info", () => {

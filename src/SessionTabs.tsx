@@ -23,10 +23,14 @@ import {
   shortSessionId,
 } from "./workspace";
 import { hasWorktreeReview, type ReviewCounts } from "./review";
+import SessionFilter from "./SessionFilter";
 
 interface Props {
   repository: Repository;
   sessions: Session[];
+  unreadOnly: boolean;
+  onChangeUnreadOnly: (unreadOnly: boolean) => void;
+  onMarkRepositoryRead: (repo: Repository) => void;
   activeId?: string;
   statuses: Record<string, SessionStatus>;
   attentions: Record<string, AttentionState>;
@@ -51,6 +55,9 @@ interface Props {
 export default function SessionTabs({
   repository,
   sessions,
+  unreadOnly,
+  onChangeUnreadOnly,
+  onMarkRepositoryRead,
   activeId,
   statuses,
   attentions,
@@ -67,6 +74,10 @@ export default function SessionTabs({
   onContextMenuSession,
 }: Props) {
   const stripRef = useRef<HTMLDivElement>(null);
+  const visibleSessions = unreadOnly
+    ? sessions.filter((session) => session.unread)
+    : sessions;
+  const unreadCount = sessions.filter((session) => session.unread).length;
 
   useEffect(() => {
     const strip = stripRef.current;
@@ -109,13 +120,21 @@ export default function SessionTabs({
           <PanelLeft size={16} />
         </button>
       )}
+      {sidebarAutoHide && (
+        <SessionFilter unreadOnly={unreadOnly} onChange={onChangeUnreadOnly} />
+      )}
       <div
         ref={stripRef}
         className="horizontal-tabs-strip"
         role="tablist"
         aria-label={`${repository.name} sessions`}
       >
-        {sessions.map((session) => {
+        {unreadOnly && !visibleSessions.length && (
+          <span className="unread-empty" role="status">
+            No unread sessions
+          </span>
+        )}
+        {visibleSessions.map((session) => {
           const status = statuses[session.id] ?? "idle";
           const attention = attentions[session.id] ?? null;
           const agent = sessionAgent(session);
@@ -161,7 +180,22 @@ export default function SessionTabs({
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                aria-label={`${session.name}, ${session.unread ? "unread" : "read"}`}
+                aria-description={`${agentShortLabel(agent)}, ${primaryStatus}`}
+                aria-haspopup="menu"
+                aria-keyshortcuts="Shift+F10"
                 className="horizontal-tab-trigger"
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "ContextMenu" ||
+                    (event.shiftKey && event.key === "F10")
+                  ) {
+                    event.preventDefault();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    onLeaveSession();
+                    onContextMenuSession(session, rect.left, rect.bottom);
+                  }
+                }}
                 onFocus={(event) =>
                   onHoverSession(
                     session,
@@ -199,7 +233,20 @@ export default function SessionTabs({
                   />
                 )}
                 <span className="horizontal-tab-text">
-                  <span className="horizontal-tab-title">{session.name}</span>
+                  <span className="session-title-line">
+                    {session.unread && (
+                      <span
+                        className="unread-dot"
+                        title="Unread"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      className={`horizontal-tab-title ${session.unread ? "unread" : ""}`}
+                    >
+                      {session.name}
+                    </span>
+                  </span>
                   <span className="horizontal-tab-meta">
                     <span className={`agent-badge inline ${agent}`}>
                       {agentShortLabel(agent)}
@@ -280,6 +327,17 @@ export default function SessionTabs({
       </div>
       <div className="horizontal-tabs-repo" title={repository.path}>
         <span className="horizontal-tabs-repo-name">{repository.name}</span>
+        {unreadCount > 0 && (
+          <button
+            type="button"
+            className="repository-unread-count"
+            aria-label={`Mark repository as read: ${repository.name} (${unreadCount} unread)`}
+            title={`${unreadCount} unread. Mark repository as read`}
+            onClick={() => onMarkRepositoryRead(repository)}
+          >
+            {unreadCount}
+          </button>
+        )}
         {repository.branch && (
           <span className="branch-pill">
             <GitBranch size={11} />

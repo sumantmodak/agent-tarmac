@@ -7,6 +7,8 @@ import {
   Copy,
   FolderPlus,
   GitBranch,
+  Mail,
+  MailOpen,
   PanelLeft,
   Pause,
   Pencil,
@@ -58,6 +60,7 @@ import {
   reorderSessionInRepository,
   repositoryKey,
   sessionAgent,
+  setSessionsUnread,
   shortSessionId,
   syncSessionNames,
   togglePinSession,
@@ -106,6 +109,7 @@ function initialState() {
 export default function App() {
   const [boot] = useState(initialState);
   const [workspace, setWorkspace] = useState<Workspace>(boot.workspace);
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
   const [resumeOpen, setResumeOpen] = useState(false);
@@ -182,6 +186,7 @@ export default function App() {
     value: string;
   } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const contextMenuOrigin = useRef<HTMLElement | null>(null);
   const sidebarHideTimer = useRef<number | null>(null);
   const hoverTimer = useRef<number | null>(null);
   const sidebarFocusInside = useRef(false);
@@ -477,6 +482,12 @@ export default function App() {
 
   useEffect(() => {
     if (!contextMenu) return;
+    const menu = contextMenuRef.current;
+    if (menu) {
+      menu.style.left = `${Math.max(8, Math.min(contextMenu.x, window.innerWidth - menu.offsetWidth - 8))}px`;
+      menu.style.top = `${Math.max(8, Math.min(contextMenu.y, window.innerHeight - menu.offsetHeight - 8))}px`;
+      menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    }
     const onPointerDown = (event: MouseEvent) => {
       if (!contextMenuRef.current?.contains(event.target as Node)) {
         setContextMenu(null);
@@ -490,11 +501,22 @@ export default function App() {
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
+      if (
+        document.activeElement === document.body &&
+        contextMenuOrigin.current?.isConnected
+      )
+        contextMenuOrigin.current.focus();
     };
   }, [contextMenu]);
 
   const handleContextMenuSession = useCallback(
     (session: Session, x: number, y: number) => {
+      if (!contextMenuRef.current?.contains(document.activeElement)) {
+        contextMenuOrigin.current =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+      }
       setHoveredSession(null);
       setContextMenu({ session, x, y });
     },
@@ -675,14 +697,17 @@ export default function App() {
     );
   }, []);
 
-  const selectAndResumeSession = useCallback(
+  const selectSession = useCallback(
     (session: Session) => {
+      const markRead = document.hasFocus() && activeSession?.id !== session.id;
       setRepositoryReviews((previous) => ({
         ...previous,
         [session.repository]: false,
       }));
       setWorkspace((previous) => ({
-        ...previous,
+        ...(markRead
+          ? setSessionsUnread(previous, session.repository, false, session.id)
+          : previous),
         selectedRepository: session.repository,
         selectedSessionId: session.id,
       }));
@@ -690,10 +715,21 @@ export default function App() {
         ...previous,
         [session.repository]: session.id,
       }));
+    },
+    [activeSession?.id],
+  );
+
+  const selectAndResumeSession = useCallback(
+    (session: Session) => {
+      selectSession(session);
       startSession(session.id);
     },
-    [startSession],
+    [selectSession, startSession],
   );
+
+  const markRepositoryRead = useCallback((repo: Repository) => {
+    setWorkspace((previous) => setSessionsUnread(previous, repo.path, false));
+  }, []);
 
   const reviewSession = (session: Session) => {
     selectAndResumeSession(session);
@@ -1049,6 +1085,12 @@ export default function App() {
               : previous.selectedSessionId,
         };
       });
+      setActiveSessions((previous) => {
+        if (previous[session.repository] !== session.id) return previous;
+        const next = { ...previous };
+        delete next[session.repository];
+        return next;
+      });
     } catch (e) {
       setError(String(e));
     }
@@ -1145,19 +1187,7 @@ export default function App() {
           setHoveredSession(null);
           setContextMenu(null);
           setLaunchMenu(null);
-          setRepositoryReviews((previous) => ({
-            ...previous,
-            [next.repository]: false,
-          }));
-          setWorkspace((previous) => ({
-            ...previous,
-            selectedRepository: next.repository,
-            selectedSessionId: next.id,
-          }));
-          setActiveSessions((previous) => ({
-            ...previous,
-            [next.repository]: next.id,
-          }));
+          selectSession(next);
         }
         return;
       }
@@ -1184,6 +1214,7 @@ export default function App() {
     activeSession?.id,
     activeReviewKey,
     toggleReview,
+    selectSession,
   ]);
 
   const activeSessionStarted = activeSession
@@ -1235,6 +1266,9 @@ export default function App() {
         <SessionSidebar
           repositories={workspace.repositories}
           sessions={workspace.sessions}
+          unreadOnly={unreadOnly}
+          onChangeUnreadOnly={setUnreadOnly}
+          onMarkRepositoryRead={markRepositoryRead}
           statuses={effectiveStatuses}
           attentions={attentionStates}
           waitingCount={waitingCount}
@@ -1267,11 +1301,19 @@ export default function App() {
           onResumeSession={() => setResumeOpen(true)}
           onSelectRepository={(repo) => {
             const repoSessionId =
-              activeSessions[repo.path] ??
+              workspace.sessions.find(
+                (session) =>
+                  session.repository === repo.path &&
+                  session.id === activeSessions[repo.path],
+              )?.id ??
               workspace.sessions.find((s) => s.repository === repo.path)?.id ??
               null;
+            const markRead =
+              document.hasFocus() && activeSession?.id !== repoSessionId;
             setWorkspace((previous) => ({
-              ...previous,
+              ...(markRead && repoSessionId
+                ? setSessionsUnread(previous, repo.path, false, repoSessionId)
+                : previous),
               selectedRepository: repo.path,
               selectedSessionId: repoSessionId,
             }));
@@ -1320,6 +1362,9 @@ export default function App() {
             <SessionTabs
               repository={repository}
               sessions={sessions}
+              unreadOnly={unreadOnly}
+              onChangeUnreadOnly={setUnreadOnly}
+              onMarkRepositoryRead={markRepositoryRead}
               activeId={activeSession?.id}
               statuses={effectiveStatuses}
               attentions={attentionStates}
@@ -1597,11 +1642,65 @@ export default function App() {
           className="context-menu"
           role="menu"
           aria-label={`Actions for ${contextMenu.session.name}`}
+          onKeyDown={(event) => {
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key))
+              return;
+            event.preventDefault();
+            const items = [
+              ...event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                '[role="menuitem"]',
+              ),
+            ];
+            const index = items.findIndex(
+              (item) => item === document.activeElement,
+            );
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? items.length - 1
+                  : (index +
+                      (event.key === "ArrowUp" ? -1 : 1) +
+                      items.length) %
+                    items.length;
+            items[next]?.focus();
+          }}
           style={{
             left: `${Math.min(contextMenu.x, window.innerWidth - 204)}px`,
             top: `${Math.min(contextMenu.y, window.innerHeight - 245)}px`,
           }}
         >
+          <button
+            type="button"
+            role="menuitem"
+            className="context-menu-item"
+            onClick={() => {
+              const target = contextMenu.session;
+              setContextMenu(null);
+              setWorkspace((previous) => {
+                const current = previous.sessions.find(
+                  (session) =>
+                    session.id === target.id &&
+                    session.repository === target.repository,
+                );
+                return current
+                  ? setSessionsUnread(
+                      previous,
+                      current.repository,
+                      !current.unread,
+                      current.id,
+                    )
+                  : previous;
+              });
+            }}
+          >
+            {contextMenu.session.unread ? (
+              <MailOpen size={13} />
+            ) : (
+              <Mail size={13} />
+            )}
+            {contextMenu.session.unread ? "Mark as read" : "Mark as unread"}
+          </button>
           <button
             type="button"
             role="menuitem"
