@@ -354,6 +354,7 @@ export function readWorkspace(raw: string | null): Workspace {
             name: s.name,
             ...(isAgentKind(s.agent) ? { agent: s.agent } : {}),
             ...(s.pinned === true ? { pinned: true } : {}),
+            ...(s.unread === true ? { unread: true } : {}),
             ...(typeof s.preferredModel === "string" &&
             isSafeModelName(s.preferredModel)
               ? { preferredModel: s.preferredModel.trim() }
@@ -454,6 +455,26 @@ export function defaultSessionId(workspace: Workspace): string | null {
     if (repoSession) return repoSession.id;
   }
   return workspace.sessions[0]?.id ?? null;
+}
+
+export function setSessionsUnread(
+  workspace: Workspace,
+  repository: string,
+  unread: boolean,
+  sessionId?: string,
+): Workspace {
+  let changed = false;
+  const sessions = workspace.sessions.map((session) => {
+    if (
+      session.repository !== repository ||
+      (sessionId !== undefined && session.id !== sessionId) ||
+      Boolean(session.unread) === unread
+    )
+      return session;
+    changed = true;
+    return { ...session, unread };
+  });
+  return changed ? { ...workspace, sessions } : workspace;
 }
 
 export function shortSessionId(id: string): string {

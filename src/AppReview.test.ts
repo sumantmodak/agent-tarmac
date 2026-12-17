@@ -215,4 +215,13 @@ describe("app review scope routing", () => {
       `repository:${repository.path}`,
     );
   });
+
+  it("keeps repository review open when reselecting its repository heading", async () => {
+    await render();
+    await openRepository();
+    await click(".repository-select");
+    expect(visibleReview()?.getAttribute("data-review-target")).toBe(
+      `repository:${repository.path}`,
+    );
+  });
 });

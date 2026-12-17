@@ -53,6 +53,9 @@ describe("repository and worktree review navigation", () => {
     latest = counts;
     const common = {
       sessions,
+      unreadOnly: false,
+      onChangeUnreadOnly: vi.fn(),
+      onMarkRepositoryRead: vi.fn(),
       statuses: {},
       attentions: {},
       onReviewSession,

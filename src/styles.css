@@ -955,6 +955,77 @@ body.dragging-session * {
   font-weight: 500;
 }
 
+.session-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.unread-dot {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.sidebar-session-title.unread,
+.sidebar-session-item.selected .sidebar-session-title.unread,
+.horizontal-tab-title.unread,
+.horizontal-tab.active .horizontal-tab-title.unread {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.repository-unread-count {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--canvas);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.repository-unread-count:hover {
+  background: var(--hover);
+}
+
+.session-filter {
+  display: flex;
+  flex-shrink: 0;
+  gap: 3px;
+  padding: 3px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.session-filter button {
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.session-filter button[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.unread-empty {
+  margin: 0;
+  padding: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  align-self: center;
+}
+
 .sidebar-session-meta {
   display: flex;
   align-items: center;
@@ -1511,7 +1582,9 @@ body.dragging-session * {
 .context-menu {
   position: fixed;
   z-index: 70;
-  width: 192px;
+  width: 232px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   padding: 5px;
   border-radius: 8px;
   border: 1px solid var(--border);
